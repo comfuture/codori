@@ -26,7 +26,14 @@ import type { ThreadResumeInitialTurnsPageParams } from "./ThreadResumeInitialTu
  *
  * Prefer using thread_id whenever possible.
  */
-export type ThreadResumeParams = { threadId: string,
+export type ThreadResumeParams = {
+/**
+ * Select MCP with true or native web search with false.
+ * If Apps is unavailable or managed settings require standalone search,
+ * Core uses native routing, including its existing hosted fallback.
+ * Omit to use existing routing.
+ */
+useSearchMcp?: boolean | null, threadId: string,
 /**
  * [UNSTABLE] FOR CODEX CLOUD - DO NOT USE.
  * If specified, the thread will be resumed with the provided history
@@ -57,7 +64,12 @@ approvalsReviewer?: ApprovalsReviewer | null, sandbox?: SandboxMode | null,
  * Named profile id for the resumed thread. Cannot be combined with
  * `sandbox`.
  */
-permissions?: string | null, config?: { [key in string]?: JsonValue } | null, baseInstructions?: string | null, developerInstructions?: string | null, personality?: Personality | null,
+permissions?: string | null, config?: { [key in string]?: JsonValue } | null, baseInstructions?: string | null, developerInstructions?: string | null,
+/**
+ * @deprecated `friendly` and `pragmatic` no longer select a style.
+ * Changing this does not rewrite the thread's existing instructions.
+ */
+personality?: Personality | null,
 /**
  * When true, return only thread metadata and live-resume state without
  * populating `thread.turns`. This is useful when the client plans to call

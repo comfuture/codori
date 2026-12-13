@@ -95,6 +95,8 @@ export const createFallbackMcpToolItemData = (
     server: 'mcp',
     tool: 'tool',
     arguments: null,
+    environmentId: null,
+    mcpAppUi: null,
     appContext: null,
     pluginId: null,
     readOnlyHint: null,

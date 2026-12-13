@@ -77,6 +77,8 @@ describe('shared tool notification reducer', () => {
         tool: 'read',
         status: 'completed',
         arguments: { path: 'README.md' },
+        environmentId: null,
+        mcpAppUi: null,
         appContext: null,
         pluginId: null,
         readOnlyHint: null,

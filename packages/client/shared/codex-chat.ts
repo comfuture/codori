@@ -144,6 +144,7 @@ export type ChatPart =
         mediaType: string
         url?: string | null
         localPath?: string | null
+        fileId?: string
       }
     }
   | {
@@ -339,6 +340,7 @@ export const groupTranscriptMessages = (messages: ChatMessage[]): ChatMessage[] 
 export const asAgentMessageItem = (input: {
   id: string
   text: string
+  moderation?: Extract<ThreadItem, { type: 'agentMessage' }>['moderation']
   phase?: MessagePhase | null
   memoryCitation?: MemoryCitation | null
   delivery?: Extract<ThreadItem, { type: 'agentMessage' }>['delivery']
@@ -347,6 +349,7 @@ export const asAgentMessageItem = (input: {
   type: 'agentMessage',
   id: input.id,
   text: input.text,
+  moderation: input.moderation ?? null,
   phase: input.phase ?? null,
   memoryCitation: input.memoryCitation ?? null,
   delivery: input.delivery ?? null,
@@ -614,6 +617,12 @@ const userInputToParts = (input: UserInput): ChatPart[] => {
 
   if (input.type === 'image' || input.type === 'audio') {
     const kind = input.type
+    if ('fileId' in input) {
+      return [{
+        type: 'attachment',
+        attachment: { kind, name: kind, mediaType: `${kind}/*`, fileId: input.fileId }
+      }]
+    }
     return [{
       type: 'attachment',
       attachment: {
@@ -700,11 +709,13 @@ export const itemToMessages = (
                   return { type: 'text', text: content.text, state: 'done' }
                 case 'input_image':
                   return { type: 'attachment', attachment: {
-                    kind: 'image', name: 'Tool output image', mediaType: 'image/*', url: content.image_url
+                    kind: 'image', name: 'Tool output image', mediaType: 'image/*',
+                    ...('file_id' in content ? { fileId: content.file_id } : { url: content.image_url })
                   } }
                 case 'input_audio':
                   return { type: 'attachment', attachment: {
-                    kind: 'audio', name: 'Tool output audio', mediaType: 'audio/*', url: content.audio_url
+                    kind: 'audio', name: 'Tool output audio', mediaType: 'audio/*',
+                    ...('file_id' in content ? { fileId: content.file_id } : { url: content.audio_url })
                   } }
                 case 'encrypted_content':
                   return { type: 'text', text: 'Encrypted tool output', state: 'done' }

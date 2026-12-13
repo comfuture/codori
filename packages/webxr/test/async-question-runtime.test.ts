@@ -5,6 +5,8 @@ import { asAgentMessageItem } from '@codori/client/shared/codex-chat'
 import type { Turn } from '@codori/client/shared/generated/codex-app-server/v2'
 
 const activeTurn = (id: string): Turn => ({
+  clientTurnId: null,
+  rootTurnId: null,
   id, items: [], itemsView: 'full', status: 'inProgress', error: null,
   startedAt: null, completedAt: null, durationMs: null
 })
