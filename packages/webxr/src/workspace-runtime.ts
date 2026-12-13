@@ -1,3 +1,4 @@
+import { readThreadHistory, resumeForHistory } from '@codori/client/shared/thread-history'
 import { canDisplayAgentMessage } from '@codori/client/shared/codex-chat'
 import {
   notificationThreadId,
@@ -9,8 +10,6 @@ import {
 import type {
   GetAccountRateLimitsResponse,
   Thread,
-  ThreadReadResponse,
-  ThreadResumeResponse,
   TurnStartParams,
   TurnStartResponse,
   TurnSteerParams,
@@ -197,6 +196,10 @@ export class WorkspaceRuntime {
   private readonly panelModel = new SpatialPanelModel()
   private readonly asyncQuestions = new AsyncQuestionModel()
   private activeTurnId: string | null = null
+  private turnRevision = 0
+  private pendingStart: Promise<void> | null = null
+  private needsResume = false
+  private toolEventsDuringRead: CodexRpcNotification[] | null = null
 
   private toolStore: ToolItemStore = createToolItemStore()
 
@@ -287,13 +290,34 @@ export class WorkspaceRuntime {
 
   async start() {
     if (this.disposed) throw new Error('This immersive workspace has been closed.')
+    this.pendingStart ??= this.hydrate().finally(() => {
+      this.pendingStart = null
+      this.toolEventsDuringRead = null
+    })
+    return this.pendingStart
+  }
+
+  private resumeAfterDisconnect() {
+    if (!this.needsResume || this.suspended || this.disposed || this.pendingStart) return
+    void this.start().catch((error) => {
+      this.error = error instanceof Error ? error.message : String(error)
+      this.activity = 'error'
+      this.emit()
+    })
+  }
+
+  private async hydrate() {
+    const turnRevision = this.turnRevision
+    this.toolEventsDuringRead = []
     if (!this.releaseNotification) {
       this.releaseNotification = this.client.subscribe(notification => {
         this.handleNotification(notification)
       })
       this.releaseConnection = this.client.subscribeConnectionState(state => {
         this.connection = state
+        if (state === 'connected') this.resumeAfterDisconnect()
         if (state === 'disconnected') {
+          this.needsResume = this.thread !== null
           this.error = 'The Codex connection disconnected. Return to 2D or retry the immersive workspace.'
           this.activity = 'error'
         }
@@ -301,36 +325,40 @@ export class WorkspaceRuntime {
       })
     }
     await this.client.connect()
-    await this.client.request<ThreadResumeResponse>(
-      'thread/resume',
-      {
-        threadId: this.options.identity.threadId,
-        excludeTurns: true
-      }
-    )
-    const response = await this.client.request<ThreadReadResponse>(
-      'thread/read',
-      {
-        threadId: this.options.identity.threadId,
-        includeTurns: true
-      }
-    )
+    if (this.disposed) return
+    const { threadId } = this.options.identity
+    const resume = await resumeForHistory(this.client, { threadId })
+    if (this.disposed) return
+    const response = await readThreadHistory(this.client, threadId, resume)
+    if (this.disposed) return
     if (response.thread.id !== this.options.identity.threadId) {
       throw new Error('The loaded thread does not match the immersive workspace identity.')
     }
     if (response.thread.ephemeral) {
       throw new Error('Immersive Codori requires a materialized thread.')
     }
-    this.thread = response.thread
-    this.activeTurnId = [...response.thread.turns].reverse().find(turn => turn.status === 'inProgress')?.id ?? null
-    for (const turn of response.thread.turns) {
+    // The active turn may not have reached persisted history yet. Respect a
+    // newer completion in the read response or the live notification stream.
+    const resumed = resume.thread.turns.findLast(turn => turn.status === 'inProgress')
+    const turns = response.thread.turns
+    const missingActive = turnRevision === this.turnRevision && resumed
+      && !turns.some(turn => turn.id === resumed.id || turn.status === 'inProgress')
+    this.thread = missingActive ? { ...response.thread, turns: [...turns, resumed] } : response.thread
+    if (turnRevision === this.turnRevision) {
+      this.activeTurnId = this.thread.turns.findLast(turn => turn.status === 'inProgress')?.id ?? null
+    }
+    if (this.needsResume) this.error = null
+    this.needsResume = false
+    if (!this.realtimeStarted) this.activity = this.activeTurnId ? 'working' : 'idle'
+    for (const turn of this.thread.turns) {
       for (const item of turn.items) {
         if (item.type === 'agentMessage' && canDisplayAgentMessage(item) && item.questions?.length) {
           this.asyncQuestions.receive(item.id, item.questions, false)
         }
       }
     }
-    this.seedRunningItems(response.thread)
+    this.seedRunningItems(this.thread, this.toolEventsDuringRead)
+    this.toolEventsDuringRead = null
     try {
       const rateLimits = await this.client.request<GetAccountRateLimitsResponse>(
         'account/rateLimits/read'
@@ -345,8 +373,10 @@ export class WorkspaceRuntime {
     this.emit()
   }
 
-  private seedRunningItems(thread: Thread) {
+  private seedRunningItems(thread: Thread, liveEvents: CodexRpcNotification[]) {
+    this.toolStore = createToolItemStore()
     for (const turn of thread.turns) {
+      if (turn.id !== this.activeTurnId) continue
       for (const item of turn.items) {
         if (!('status' in item) || item.status !== 'inProgress') {
           continue
@@ -367,6 +397,11 @@ export class WorkspaceRuntime {
           { threadId: thread.id }
         )
       }
+    }
+    // A completion or output delta can arrive while the metadata, turn and
+    // item reads are in flight. Apply it on top of the bounded snapshot.
+    for (const notification of liveEvents) {
+      this.toolStore = reduceToolItemNotification(this.toolStore, notification, { threadId: thread.id })
     }
     this.syncForegroundPanels()
   }
@@ -455,6 +490,7 @@ export class WorkspaceRuntime {
       }
     )
     if (nextToolStore !== this.toolStore) {
+      this.toolEventsDuringRead?.push(notification)
       this.toolStore = nextToolStore
       this.syncForegroundPanels()
     }
@@ -499,6 +535,7 @@ export class WorkspaceRuntime {
         this.activity = 'idle'
         break
       case 'turn/started':
+        this.turnRevision++
         this.activeTurnId = notificationTurnId(notification)
         if (!this.realtimeStarted) {
           this.activity = 'working'
@@ -506,7 +543,9 @@ export class WorkspaceRuntime {
         void this.refreshBackgroundTerminals()
         break
       case 'turn/completed':
-        if (!notificationTurnId(notification) || notificationTurnId(notification) === this.activeTurnId) this.activeTurnId = null
+        if (this.activeTurnId && notificationTurnId(notification) && notificationTurnId(notification) !== this.activeTurnId) break
+        this.turnRevision++
+        this.activeTurnId = null
         if (!this.realtimeStarted) {
           this.activity = 'idle'
         }
@@ -527,7 +566,7 @@ export class WorkspaceRuntime {
   }
 
   private async refreshBackgroundTerminals() {
-    if (this.suspended || this.backgroundRefresh) {
+    if (this.disposed || this.suspended || this.backgroundRefresh) {
       return await this.backgroundRefresh
     }
     this.backgroundRefresh = (async () => {
@@ -555,7 +594,7 @@ export class WorkspaceRuntime {
   }
 
   private resumeTimers() {
-    if (this.suspended) {
+    if (this.disposed || this.suspended) {
       return
     }
     if (!this.backgroundTimer) {
@@ -589,7 +628,8 @@ export class WorkspaceRuntime {
       this.stopTimers()
     } else {
       this.resumeTimers()
-      void this.refreshBackgroundTerminals()
+      if (this.needsResume) this.resumeAfterDisconnect()
+      else void this.refreshBackgroundTerminals()
     }
   }
 
@@ -651,7 +691,10 @@ export class WorkspaceRuntime {
         const response = await this.client.request<TurnStartResponse>('turn/start', {
           threadId, clientUserMessageId, input
         } satisfies TurnStartParams)
-        if (!this.disposed) this.activeTurnId = response.turn.id
+        if (!this.disposed) {
+          this.turnRevision++
+          this.activeTurnId = response.turn.id
+        }
       }
       try {
         requireActiveWorkspace()
