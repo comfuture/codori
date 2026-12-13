@@ -1,4 +1,6 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
+import { VoiceHistory } from '../shared/voice-history'
+import type { ThreadRealtimeEntry, ThreadRealtimeListResponse } from '../shared/generated/codex-app-server/v2'
 
 import type { CodexRpcNotification } from '../shared/codex-rpc'
 import {
@@ -108,5 +110,85 @@ describe('shared transcript visibility', () => {
       { id: 4, generation: 1, role: 'assistant' as const, text: 'answer', final: false }
     ]
     expect(resolveCurrentAssistantTranscript(conversation, 1)).toBe('New answer')
+  })
+})
+
+describe('saved voice history', () => {
+  const caption = (position: number, realtimeSessionId = 'first'): ThreadRealtimeEntry => ({
+    position,
+    item: {
+      id: `event-${position}`, realtimeSessionId,
+      type: 'transcriptSegment', role: 'user', text: 'Again'
+    }
+  })
+  const page = (data: ThreadRealtimeEntry[], overrides: Partial<ThreadRealtimeListResponse> = {}): ThreadRealtimeListResponse => ({
+    data, coverage: 'ready', snapshotEnd: 12, projectedThroughItemIndex: 12, nextCursor: null, ...overrides
+  })
+  const setup = (...responses: ThreadRealtimeListResponse[]) => {
+    const request = vi.fn().mockImplementation(async () => responses.shift())
+    return { request, reader: new VoiceHistory({ request }, 'thread', vi.fn()) }
+  }
+
+  it('pins the page snapshot, preserves repeated speech and separates distinct sessions', async () => {
+    const { reader, request } = setup(
+      page([caption(2), caption(1)], { nextCursor: 'opaque/1' }),
+      page([caption(2), caption(4, ''), caption(5, 'second'), {
+        position: 3,
+        item: { type: 'frame', id: 'frame', realtimeSessionId: 'first',
+          channels: { voice_transcript: { role: 'assistant', text: 'Yes' } } }
+      }, {
+        position: 6, item: { type: 'realtimeSessionStarted', id: 'start', realtimeSessionId: 'second' }
+      }]),
+      page([caption(1), caption(2)])
+    )
+    await reader.load()
+    expect(request.mock.calls[1]).toEqual(['thread/realtime/list', {
+      threadId: 'thread', limit: 100, order: 'position', snapshotEnd: 12, cursor: 'opaque/1'
+    }])
+    expect(reader.snapshot().sessionIds).toEqual(['first', 'second'])
+    expect(reader.snapshot().captions).toHaveLength(1)
+    reader.select('first')
+    await reader.load()
+    expect(request.mock.calls[2]?.[1]).toMatchObject({ afterPosition: 11 })
+    expect(reader.snapshot().captions.map(c => [c.position, c.role, c.text])).toEqual([
+      [1, 'user', 'Again'], [2, 'user', 'Again'], [3, 'assistant', 'Yes']
+    ])
+  })
+
+  it('only exposes covered captions, retries pending manually and rejects a repeated cursor', async () => {
+    const { reader, request } = setup(
+      page([caption(1), caption(2)], { projectedThroughItemIndex: 2, coverage: 'pending', nextCursor: 'ignored' }),
+      page([caption(1), caption(2)], { nextCursor: 'loop' }),
+      page([caption(2)], { nextCursor: 'loop' })
+    )
+    await reader.load()
+    expect(reader.snapshot().status).toBe('pending')
+    expect(reader.snapshot().captions).toHaveLength(1)
+    expect(request).toHaveBeenCalledTimes(1)
+    await reader.load()
+    expect(request.mock.calls[1]).toEqual(request.mock.calls[0])
+    expect(request).toHaveBeenCalledTimes(3)
+    expect(reader.snapshot().status).toBe('error')
+  })
+
+  it('bounds sparse reads and resumes the same window on demand', async () => {
+    const { reader, request } = setup(...['a', 'b', 'c', null].map(nextCursor => page([], { nextCursor })))
+    await reader.load()
+    expect(request).toHaveBeenCalledTimes(3)
+    expect(reader.snapshot().hasMore).toBe(true)
+    await reader.load()
+    expect(request.mock.calls[3]?.[1]).toMatchObject({ cursor: 'c', snapshotEnd: 12 })
+    expect(reader.snapshot().hasMore).toBe(false)
+  })
+
+  it('does not treat unsupported stores or missing RPCs as live errors', async () => {
+    const { reader, request } = setup(page([], { coverage: 'unsupported' }))
+    await reader.load()
+    expect(reader.snapshot().status).toBe('unsupported')
+    await reader.reconnect()
+    expect(request).toHaveBeenCalledTimes(1)
+    request.mockRejectedValueOnce(Object.assign(new Error('Unknown'), { code: -32601 }))
+    await reader.load()
+    expect(reader.snapshot().status).toBe('unsupported')
   })
 })
