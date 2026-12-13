@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from 'vitest'
-import type { CodexRpcClient, CodexRpcNotification } from '@codori/client/shared/codex-rpc'
+import type { CodexRpcClient, CodexRpcConnectionState, CodexRpcNotification } from '@codori/client/shared/codex-rpc'
 import { WorkspaceRuntime } from '../src/workspace-runtime'
 import { asAgentMessageItem } from '@codori/client/shared/codex-chat'
+import { createFallbackCommandItemData } from '@codori/client/shared/tool-items'
 import type { Turn } from '@codori/client/shared/generated/codex-app-server/v2'
 
 const activeTurn = (id: string): Turn => ({
@@ -11,13 +12,25 @@ const activeTurn = (id: string): Turn => ({
   startedAt: null, completedAt: null, durationMs: null
 })
 
-const setup = async () => {
+const setup = async (history?: {
+  turns: Turn[]
+  resume?: Turn
+  onList?: (notify: (notification: CodexRpcNotification) => void) => void
+}) => {
+  let connection: (state: CodexRpcConnectionState) => void = () => {}
   let notify: (notification: CodexRpcNotification) => void = () => {}
   let now = 1000
   const timers: (() => void)[] = []
   const request = vi.fn(async (method: string, _params?: unknown): Promise<unknown> => {
     void _params
-    if (method === 'thread/resume' || method === 'thread/read') return { thread: { id: 'thread', ephemeral: false, turns: [] } }
+    if (method === 'thread/resume' || method === 'thread/read') return {
+      thread: { id: 'thread', ephemeral: false, turns: [], historyMode: history ? 'paginated' : 'legacy' },
+      initialTurnsPage: history?.resume ? { data: [history.resume], nextCursor: 'unused' } : null
+    }
+    if (method === 'thread/turns/list' && history) {
+      history.onList?.(notify)
+      return { data: history.turns, nextCursor: 'never-follow' }
+    }
     if (method === 'thread/backgroundTerminals/list') return { data: [], nextCursor: null }
     if (method === 'account/rateLimits/read') return {}
     if (method === 'turn/start') return { turn: { id: 'new-turn' } }
@@ -27,7 +40,7 @@ const setup = async () => {
   const client = {
     connect: async () => {}, close: () => {}, request,
     subscribe: (listener: typeof notify) => { notify = listener; return () => {} },
-    subscribeConnectionState: () => () => {}
+    subscribeConnectionState: (listener: typeof connection) => { connection = listener; return () => {} }
   } as unknown as CodexRpcClient
   const runtime = new WorkspaceRuntime({
     identity: { workspace: { kind: 'project', id: 'project' }, threadId: 'thread' }, client,
@@ -41,10 +54,73 @@ const setup = async () => {
       id: 'question', text: '', questions: [{ title: 'Choose', options: ['A', 'B'] }]
     })
   } })
-  return { runtime, notify, request, timers, question, advance: (milliseconds: number) => { now += milliseconds } }
+  return { runtime, notify, request, timers, question, connection, advance: (milliseconds: number) => { now += milliseconds } }
 }
 
 describe('immersive async answer transport', () => {
+  it('restores questions, active tools and steering from one page on load and reconnect', async () => {
+    const turn = activeTurn('restored')
+    turn.items.push(
+      asAgentMessageItem({ id: 'saved', text: '', questions: [{ title: 'Choose', options: ['A', 'B'] }] }),
+      createFallbackCommandItemData('command').item
+    )
+    const { runtime, request, connection } = await setup({ turns: [turn] })
+    expect(runtime.snapshot().asyncQuestions).toMatchObject({ currentId: null, history: [{ id: 'saved' }] })
+    expect(runtime.snapshot().panels).toMatchObject([{ id: 'command', status: 'in-progress' }])
+    await runtime.handleAsyncQuestionAction({ type: 'open', id: 'saved' })
+    await runtime.handleAsyncQuestionAction({ type: 'answer', index: 0, text: 'B' })
+    connection('disconnected')
+    connection('connected')
+    await runtime.start()
+    expect(request.mock.calls.filter(([method]) => method === 'thread/turns/list')).toEqual(
+      Array.from({ length: 2 }, () => [
+        'thread/turns/list', { threadId: 'thread', limit: 20, sortDirection: 'desc', itemsView: 'summary' }
+      ])
+    )
+    expect(request).toHaveBeenCalledWith('thread/read', { threadId: 'thread', includeTurns: false })
+    expect(request.mock.calls.some(([method]) => method === 'thread/items/read')).toBe(false)
+    expect(runtime.snapshot().asyncQuestions.history).toMatchObject([{ id: 'saved', answers: ['B'] }])
+    await runtime.handleAsyncQuestionAction({ type: 'send', index: 0 })
+    expect(request).toHaveBeenCalledWith('turn/steer', expect.objectContaining({ expectedTurnId: 'restored' }))
+    await runtime.dispose()
+  })
+
+  it('uses the resume page only when the active turn has not yet been persisted', async () => {
+    const resume = activeTurn('not-persisted')
+    const { runtime, request, question } = await setup({ turns: [], resume })
+    question()
+    await runtime.handleAsyncQuestionAction({ type: 'send', index: 0, text: 'A' })
+    expect(request).toHaveBeenCalledWith('turn/steer', expect.objectContaining({ expectedTurnId: resume.id }))
+    await runtime.dispose()
+
+    const completed = await setup({ turns: [{ ...resume, status: 'completed' }], resume })
+    completed.question()
+    await completed.runtime.handleAsyncQuestionAction({ type: 'send', index: 0, text: 'B' })
+    expect(completed.request).toHaveBeenCalledWith('turn/start', expect.objectContaining({ threadId: 'thread' }))
+    await completed.runtime.dispose()
+  })
+
+  it('replays in-flight tool completion and keeps a newer live turn ahead of stale history', async () => {
+    const turn = activeTurn('restored')
+    const command = createFallbackCommandItemData('command').item
+    turn.items.push(command)
+    const { runtime, request, question } = await setup({
+      turns: [turn],
+      onList: (notify) => {
+        notify({ method: 'item/completed', params: {
+          threadId: 'thread', turnId: turn.id, completedAtMs: 1000,
+          item: { ...command, status: 'completed', aggregatedOutput: 'finished' }
+        } })
+        notify({ method: 'turn/started', params: { threadId: 'thread', turn: activeTurn('live') } })
+      }
+    })
+    expect(runtime.snapshot().panels[0]).toMatchObject({ id: 'command', status: 'completed' })
+    question()
+    await runtime.handleAsyncQuestionAction({ type: 'send', index: 0, text: 'A' })
+    expect(request).toHaveBeenCalledWith('turn/steer', expect.objectContaining({ expectedTurnId: 'live' }))
+    await runtime.dispose()
+  })
+
   it('does not expire on panel timers or later turn starts and steers only the owning thread', async () => {
     const { runtime, notify, request, timers, question, advance } = await setup()
     question()
