@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
+import { inSectionOrder } from '../app/composables/useThreadSections'
 import {
   isThreadSummaryRunning,
   normalizeThreadTitleCandidate,
@@ -265,5 +266,23 @@ describe('workspace receipts', () => {
     await receipts.update({ request }, 'a', previous)
     expect(request).toHaveBeenCalledTimes(2)
     expect(receipts.states.size).toBe(0)
+  })
+})
+
+describe('section order', () => {
+  it('projects live summaries onto the member IDs without changing Recent', () => {
+    const summaries = createSummaries()
+    const ids = ['b', 'a', 'missing']
+    summaries.setThreads([
+      { id: 'a', title: 'A', updatedAt: 3 },
+      { id: 'b', title: 'B', updatedAt: 1 },
+      { id: 'other', title: 'Other', updatedAt: 2 }
+    ])
+    summaries.updateThreadSummaryTitle('a', 'Renamed', 4)
+    summaries.updateThreadSummaryStatus('b', { type: 'active', activeFlags: [] })
+    const members = inSectionOrder(summaries.threads.value, ids)
+    expect(members.map(thread => thread.title)).toEqual(['B', 'Renamed'])
+    expect(isThreadSummaryRunning(members[0]!.status)).toBe(true)
+    expect(summaries.threads.value.map(thread => thread.id)).toEqual(['a', 'other', 'b'])
   })
 })
