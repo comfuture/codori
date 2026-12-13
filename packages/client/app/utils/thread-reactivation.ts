@@ -281,33 +281,67 @@ export const resolveHydratedActiveTurn = (input: {
   return resumeActiveTurn
 }
 
+// Match the longest buffered prefix at the end of the snapshot. KMP keeps
+// repeated text linear even if the snapshot ends partway through a chunk.
+const savedPrefixLength = (saved: string, buffered: string) => {
+  const limit = Math.min(saved.length, buffered.length)
+  if (saved.endsWith(buffered.slice(0, limit))) return limit
+
+  const prefix = new Uint32Array(limit)
+  const advance = (matched: number, char: string) => {
+    while (matched > 0 && buffered[matched] !== char) matched = prefix[matched - 1]!
+    return buffered[matched] === char ? matched + 1 : 0
+  }
+  for (let i = 1; i < limit; i++) {
+    prefix[i] = advance(prefix[i - 1]!, buffered[i]!)
+  }
+  let matched = 0
+  for (let i = saved.length - limit; i < saved.length; i++) {
+    matched = advance(matched, saved[i]!)
+  }
+  return matched
+}
+
 // During initial hydration the subscription may receive the same item start
 // and text chunks that a later items/list response already contains.
 export const pendingHistoryNotifications = (buffer: CodexRpcNotification[], messages: ChatMessage[]) => {
   if (!buffer.length) return buffer
   const saved = new Map(messages.map(message => [message.id, message]))
-  const chunks = new Map<string, string>()
+  const chunks = new Map<string, string[]>()
   for (const event of buffer) {
     if (event.method === 'item/agentMessage/delta' || event.method === 'item/plan/delta') {
       const { itemId, delta } = event.params
-      chunks.set(itemId, (chunks.get(itemId) ?? '') + delta)
+      const message = saved.get(itemId)
+      if (!message || message.redacted) continue
+      const parts = chunks.get(itemId) ?? []
+      parts.push(delta)
+      chunks.set(itemId, parts)
     }
   }
-  const covered = new Set<string>()
-  for (const [id, text] of chunks) {
-    const message = saved.get(id)
-    const part = message?.parts[0]
-    if (message?.redacted || ((part?.type === 'text' || part?.type === 'plan') && part.text.endsWith(text))) {
-      covered.add(id)
+  const covered = new Map<string, number>()
+  for (const [id, parts] of chunks) {
+    const part = saved.get(id)?.parts[0]
+    if (part?.type === 'text' || part?.type === 'plan') {
+      covered.set(id, savedPrefixLength(part.text, parts.join('')))
     }
   }
-  return buffer.filter((event) => {
-    if (event.method === 'item/started') return !saved.has(event.params.item.id)
+
+  const pending: CodexRpcNotification[] = []
+  for (const event of buffer) {
+    if (event.method === 'item/started' && saved.has(event.params.item.id)) continue
     if (event.method === 'item/agentMessage/delta' || event.method === 'item/plan/delta') {
-      return !covered.has(event.params.itemId)
+      const { itemId, delta } = event.params
+      if (saved.get(itemId)?.redacted) continue
+      const skip = covered.get(itemId) ?? 0
+      if (skip > 0) {
+        covered.set(itemId, Math.max(0, skip - delta.length))
+        if (skip < delta.length) pending.push({ ...event, params: { ...event.params, delta: delta.slice(skip) } })
+        continue
+      }
     }
-    return true
-  })
+    pending.push(event)
+  }
+  return pending
 }
 
 export const hydrateThreadView = async (
