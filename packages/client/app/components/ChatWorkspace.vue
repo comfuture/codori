@@ -18,6 +18,7 @@ import ReviewStartDrawer from './ReviewStartDrawer.vue'
 import PendingUserRequestDrawer from './PendingUserRequestDrawer.vue'
 import ThreadQueuePanel from './ThreadQueuePanel.vue'
 import UsageStatusModal from './UsageStatusModal.vue'
+import ComposerSubmitControls from './ComposerSubmitControls.vue'
 import VoiceComposerControls from './VoiceComposerControls.vue'
 import WorkspaceBranchControl from './WorkspaceBranchControl.vue'
 import WorkspaceTerminalSurface from './WorkspaceTerminalSurface.vue'
@@ -26,7 +27,6 @@ import {
   removeChatMessage,
   removePendingUserMessageId,
   resolvePendingUserMessageId,
-  resolvePromptSubmitStatus,
   resolveTurnSubmissionMethod,
   shouldAdvanceLiveStreamTurn,
   shouldApplyNotificationToCurrentTurn,
@@ -83,6 +83,7 @@ import {
 } from '../composables/usePendingUserRequest'
 import {
   promoteChatSession,
+  isChatTurnActive,
   useChatSession,
   type LiveStream
 } from '../composables/useChatSession'
@@ -729,10 +730,12 @@ const isWorkflowBusy = computed(() =>
   || status.value === 'streaming'
   || isUploading.value
 )
+// A draft voice catalog can allocate a session before the first prompt.
+// The route still owns a draft until it navigates to the created chat.
 const canLoadDraftPromptControls = computed(() =>
   canSubmitToLoadPromptControls(
     isChatSessionWorkspace.value,
-    workspaceScope.value.id,
+    routeChatId.value,
     promptControlsLoading.value,
     promptControlsError.value
   )
@@ -757,12 +760,8 @@ const isComposerDisabled = computed(() =>
   || hasPendingRequest.value
   || reviewStartPending.value
 )
-const promptSubmitStatus = computed(() =>
-  resolvePromptSubmitStatus({
-    status: status.value,
-    hasDraftContent: hasDraftContent.value
-  })
-)
+const permissionProfile = ref<string | null>(null)
+watch(activeThreadId, () => { permissionProfile.value = null }, { flush: 'sync' })
 const projectTitle = computed(() => resolveProjectDisplayName(selectedProject.value, workspaceId.value))
 const composerPlaceholder = computed(() =>
   hasPendingRequest.value
@@ -777,7 +776,7 @@ const showQueuePromptAction = computed(() =>
   threadQueueSupported.value === true
   && Boolean(activeThreadId.value)
   && (
-    hasActiveTurnEngagement()
+    isChatTurnActive(status.value)
     || threadQueuePaused.value
     || threadQueueSubmissions.value.length > 0
   )
@@ -1167,7 +1166,7 @@ const promptControlsSummary = computed(() => {
     return 'Loading models'
   }
   if (!compactSelectedModelLabel.value) {
-    return 'Models unavailable'
+    return canLoadDraftPromptControls.value ? 'Choose model' : 'Models unavailable'
   }
 
   return `${compactSelectedModelLabel.value} ${formatReasoningEffortLabel(selectedEffort.value)}`
@@ -3209,6 +3208,7 @@ const hydrateThread = async (threadId: string) => {
         return
       }
 
+      permissionProfile.value = resumeResponse?.activePermissionProfile?.id ?? null
       refreshWorkspaceGitBranchesInBackground('thread/resume')
       realtimeVoiceContextEpoch.value += 1
       if (!syncThreadSnapshot(response, before, version)) return
@@ -3342,6 +3342,7 @@ const performActiveThreadReactivation = async (reason: ThreadReactivationReason)
       return true
     }
 
+    permissionProfile.value = resumeResponse.activePermissionProfile?.id ?? null
     refreshWorkspaceGitBranchesInBackground('thread/resume')
     if (!syncThreadSnapshot(readResponse, before, version)) return true
     markAwaitingAssistantOutput(false)
@@ -3513,6 +3514,7 @@ const ensureThread = async () => {
   } satisfies ThreadStartParams)
 
   activeThreadId.value = response.thread.id
+  permissionProfile.value = response.activePermissionProfile?.id ?? null
   refreshWorkspaceGitBranchesInBackground('thread/start')
   moveDraftCollaborationModeToThread(response.thread.id)
   threadTitle.value = resolveThreadSummaryTitle(response.thread)
@@ -5546,7 +5548,7 @@ watch(
 
     <div
       ref="stickyFooterRef"
-      class="sticky bottom-0 shrink-0 px-4 pb-[calc(env(safe-area-inset-bottom)+0.75rem)] pt-2 md:px-6 md:pt-2"
+      class="sticky bottom-0 shrink-0 px-2.5 sm:px-4 pb-[calc(env(safe-area-inset-bottom)+0.75rem)] pt-2 md:px-6 md:pt-2"
     >
       <div class="pointer-events-none absolute inset-x-0 inset-y-0 bg-gradient-to-b from-transparent via-default/88 to-default" />
 
@@ -5847,8 +5849,10 @@ watch(
             :disabled="isComposerDisabled"
             :spellcheck="false"
             :ui="{
-              root: 'px-2.5 pt-1 pb-2',
-              base: 'cd-composer px-2.5 pt-1 pb-1.5 max-sm:placeholder-shown:min-h-15'
+              root: '@container px-2 pt-2 pb-2 md:px-2.5',
+              header: 'min-w-0 border-b border-default/60 pb-1',
+              footer: 'min-w-0',
+              base: 'cd-composer min-h-15 px-2 pt-1 pb-1.5 text-base md:text-sm'
             }"
             autoresize
             @submit.prevent="sendMessage"
@@ -5862,6 +5866,162 @@ watch(
             @compositionstart="onCompositionStart"
             @compositionend="onCompositionEnd"
           >
+            <template #header>
+              <div
+                role="group"
+                aria-label="Workspace"
+                class="flex min-w-0 flex-1 items-center gap-1.5 pl-2"
+              >
+                <span
+                  class="flex min-w-0 items-center gap-1.5 text-xs font-medium text-muted"
+                  :title="isChatSessionWorkspace ? 'No project' : projectTitle"
+                >
+                  <UIcon
+                    :name="isChatSessionWorkspace ? 'i-lucide-message-square' : 'i-lucide-folder'"
+                    class="size-4 shrink-0"
+                  />
+                  <span class="truncate">{{ isChatSessionWorkspace ? 'No project' : projectTitle }}</span>
+                </span>
+                <WorkspaceBranchControl
+                  v-if="showWorkspaceBranchControl"
+                  :current-branch="workspaceCurrentBranch"
+                  :branches="workspaceAvailableBranches"
+                  :loading="workspaceGitBranchLoading"
+                  :submitting="workspaceGitBranchSubmitting"
+                  :disabled="isWorkspaceBranchControlDisabled"
+                  :error="workspaceGitBranchError"
+                  @switch-branch="(branch) => void switchWorkspaceGitBranch(branch)"
+                  @create-branch="(branch) => void createWorkspaceGitBranch(branch)"
+                />
+
+                <UTooltip
+                  v-if="workspaceKind === 'chat' && workspaceId && selectedProject?.projectPath"
+                  text="Workspace terminal"
+                >
+                  <UButton
+                    type="button"
+                    :color="terminalOpen ? 'primary' : 'neutral'"
+                    :variant="terminalOpen ? 'soft' : 'ghost'"
+                    size="sm"
+                    icon="i-lucide-square-terminal"
+                    class="size-8 shrink-0 justify-center rounded-full border border-default/70"
+                    :ui="{ leadingIcon: 'size-4', base: 'px-0' }"
+                    :aria-pressed="terminalOpen"
+                    aria-label="Toggle workspace terminal"
+                    @click="terminalOpen = !terminalOpen"
+                  />
+                </UTooltip>
+                <span class="flex-1" />
+                <UPopover
+                  v-if="showContextIndicator"
+                  :content="{ side: 'top', align: 'end' }"
+                  arrow
+                >
+                  <button
+                    type="button"
+                    :aria-label="`Context window: ${contextIndicatorLabel} remaining`"
+                    class="flex h-8 shrink-0 items-center gap-2 px-0 text-left text-muted"
+                  >
+                    <span class="relative flex size-7 items-center justify-center">
+                      <svg
+                        viewBox="0 0 36 36"
+                        class="size-7 -rotate-90"
+                        aria-hidden="true"
+                      >
+                        <circle
+                          cx="18"
+                          cy="18"
+                          r="15.5"
+                          fill="none"
+                          stroke-width="3"
+                          pathLength="100"
+                          class="stroke-current text-muted/20"
+                          stroke-dasharray="100 100"
+                        />
+                        <circle
+                          cx="18"
+                          cy="18"
+                          r="15.5"
+                          fill="none"
+                          stroke-width="3"
+                          pathLength="100"
+                          class="stroke-current text-primary"
+                          stroke-linecap="round"
+                          :stroke-dasharray="`${contextUsedPercent} 100`"
+                        />
+                      </svg>
+                      <span class="absolute text-[9px] font-semibold text-highlighted">
+                        {{ contextIndicatorLabel }}
+                      </span>
+                    </span>
+                  </button>
+
+                  <template #content>
+                    <div class="w-72 space-y-3 p-4 [overflow-wrap:anywhere]">
+                      <div class="space-y-1">
+                        <div class="text-xs font-semibold text-primary">
+                          Context window
+                        </div>
+                        <div class="text-sm font-medium text-highlighted">
+                          {{ selectedModelOption?.displayName ?? 'Selected model' }}
+                        </div>
+                      </div>
+
+                      <div class="grid grid-cols-2 gap-3 text-sm">
+                        <div class="rounded-2xl border border-default bg-elevated/35 px-3 py-2">
+                          <div class="text-[11px] font-medium text-muted">
+                            Remaining
+                          </div>
+                          <div class="mt-1 font-semibold text-highlighted">
+                            {{ Math.round(contextWindowState.remainingPercent ?? 0) }}%
+                          </div>
+                          <div class="text-xs text-muted">
+                            {{ formatCompactTokenCount(contextWindowState.remainingTokens ?? 0) }} tokens
+                          </div>
+                        </div>
+                        <div class="rounded-2xl border border-default bg-elevated/35 px-3 py-2">
+                          <div class="text-[11px] font-medium text-muted">
+                            Used
+                          </div>
+                          <div class="mt-1 font-semibold text-highlighted">
+                            {{ formatCompactTokenCount(contextWindowState.usedTokens ?? 0) }}
+                          </div>
+                          <div class="text-xs text-muted">
+                            of {{ formatCompactTokenCount(contextWindowState.contextWindow ?? 0) }}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div class="grid grid-cols-2 gap-3 text-sm">
+                        <div class="rounded-2xl border border-default bg-elevated/35 px-3 py-2">
+                          <div class="text-[11px] font-medium text-muted">
+                            Input
+                          </div>
+                          <div class="mt-1 font-semibold text-highlighted">
+                            {{ formatCompactTokenCount(tokenUsage?.totalInputTokens ?? 0) }}
+                          </div>
+                          <div class="text-xs text-muted">
+                            cached {{ formatCompactTokenCount(tokenUsage?.totalCachedInputTokens ?? 0) }}
+                          </div>
+                        </div>
+                        <div class="rounded-2xl border border-default bg-elevated/35 px-3 py-2">
+                          <div class="text-[11px] font-medium text-muted">
+                            Output
+                          </div>
+                          <div class="mt-1 font-semibold text-highlighted">
+                            {{ formatCompactTokenCount(tokenUsage?.totalOutputTokens ?? 0) }}
+                          </div>
+                          <div class="text-xs text-muted">
+                            effort {{ formatReasoningEffortLabel(selectedEffort) }}
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  </template>
+                </UPopover>
+              </div>
+            </template>
+
             <template #files>
               <UChatAttachment
                 v-for="attachment in attachments"
@@ -5876,14 +6036,13 @@ watch(
               />
             </template>
 
-            <UChatPromptSubmit
-              :status="promptSubmitStatus"
-              @stop="stopActiveTurn"
-            />
-
             <template #footer="{ open }">
-              <div class="flex w-full flex-wrap items-center gap-2 pt-1">
-                <div class="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+              <div class="grid w-full min-w-0 grid-cols-[auto_minmax(0,1fr)_auto_auto] items-center gap-0.5 @lg:gap-1.5">
+                <div
+                  role="group"
+                  aria-label="Prompt tools"
+                  class="flex items-center gap-0.5 @lg:gap-1"
+                >
                   <UButton
                     type="button"
                     color="neutral"
@@ -5891,27 +6050,41 @@ watch(
                     size="sm"
                     icon="i-lucide-plus"
                     :disabled="isComposerDisabled"
-                    class="size-8 shrink-0 justify-center rounded-full border border-default/70"
+                    class="size-9 shrink-0 justify-center rounded-full md:size-8"
                     :ui="{ leadingIcon: 'size-4', base: 'px-0' }"
                     aria-label="Attach image"
                     @click="open"
                   />
 
-                  <VoiceComposerControls
-                    :capability="realtimeVoiceCapability"
-                    :session-state="realtimeVoiceState"
-                    :activity="realtimeVoiceActivity"
-                    :microphone-enabled="realtimeVoiceMicrophoneEnabled"
-                    :output-muted="realtimeVoiceOutputMuted"
-                    :autoplay-blocked="realtimeVoiceAutoplayBlocked"
-                    :error="realtimeVoiceError"
-                    :active-elsewhere="realtimeVoiceActiveElsewhere"
-                    :session-kind="realtimeVoiceSessionKind"
-                    @connect="void connectRealtimeVoice()"
-                    @toggle-microphone="toggleRealtimeVoiceMicrophone"
-                    @toggle-output="void toggleRealtimeVoiceOutput()"
-                    @stop="void stopRealtimeVoice()"
-                  />
+                  <UPopover :content="{ side: 'top', align: 'start' }">
+                    <UButton
+                      type="button"
+                      color="neutral"
+                      variant="ghost"
+                      size="sm"
+                      icon="i-lucide-shield"
+                      aria-label="Permissions"
+                      class="h-9 justify-center rounded-full px-2 @max-lg:w-9 md:h-8"
+                    >
+                      <span class="hidden @lg:inline">Permissions</span>
+                    </UButton>
+                    <template #content>
+                      <div class="w-64 space-y-1 p-3 text-sm">
+                        <p class="font-medium text-highlighted">
+                          Permissions
+                        </p>
+                        <p
+                          v-if="permissionProfile"
+                          class="break-all"
+                        >
+                          Profile: {{ permissionProfile }}
+                        </p>
+                        <p class="text-muted">
+                          Codex runs commands without asking for approval. File and network access depend on the runtime policy.
+                        </p>
+                      </div>
+                    </template>
+                  </UPopover>
 
                   <UTooltip
                     v-if="showQueuePromptAction"
@@ -5923,17 +6096,20 @@ watch(
                       variant="ghost"
                       size="sm"
                       icon="i-lucide-list-end"
-                      label="Queue next"
                       :disabled="sendMessageLocked || threadQueueMutating || !hasDraftContent"
-                      class="shrink-0 rounded-full border border-default/70 bg-default/70"
+                      class="h-9 shrink-0 justify-center rounded-full px-2 @max-lg:w-9 md:h-8"
                       aria-label="Queue prompt to run after the current turn"
                       @click="void queueCurrentPrompt()"
-                    />
+                    >
+                      <span class="hidden @lg:inline">Queue next</span>
+                    </UButton>
                   </UTooltip>
+                </div>
 
+                <div class="@container/model flex min-w-0 justify-end">
                   <UPopover
                     :open="promptControlsPopoverOpen"
-                    :content="{ side: 'top', align: 'start' }"
+                    :content="{ side: 'top', align: 'end' }"
                     @update:open="updatePromptControlsPopoverOpen"
                   >
                     <UButton
@@ -5944,17 +6120,29 @@ watch(
                       :disabled="isComposerDisabled"
                       :aria-expanded="promptControlsPopoverOpen"
                       :aria-label="promptControlsAriaLabel"
-                      class="min-w-0 max-w-64 rounded-full border border-default/70 bg-default/70"
+                      :title="promptControlsAriaLabel"
+                      class="h-9 min-w-9 max-w-full justify-center gap-1 rounded-full px-1.5 @min-[10rem]/model:px-2 md:h-8"
                     >
                       <UIcon
                         v-if="selectedServiceTier"
                         name="i-lucide-zap"
                         class="size-3.5 shrink-0 text-primary"
                       />
-                      <span class="truncate">{{ promptControlsSummary }}</span>
+                      <UIcon
+                        v-else
+                        name="i-lucide-sliders-horizontal"
+                        class="size-4 @min-[6rem]/model:hidden"
+                      />
+                      <span class="hidden truncate @min-[6rem]/model:block">
+                        {{ compactSelectedModelLabel || promptControlsSummary }}
+                      </span>
+                      <span
+                        v-if="compactSelectedModelLabel"
+                        class="hidden shrink-0 text-muted @min-[10rem]/model:block"
+                      >{{ formatReasoningEffortLabel(selectedEffort) }}</span>
                       <UIcon
                         name="i-lucide-chevron-down"
-                        class="size-3.5 shrink-0 text-muted"
+                        class="hidden size-3.5 shrink-0 text-muted @min-[6rem]/model:block"
                       />
                     </UButton>
 
@@ -5974,7 +6162,7 @@ watch(
                             variant="outline"
                             size="sm"
                             class="min-w-0"
-                            :ui="{ value: 'truncate' }"
+                            :ui="{ itemLabel: 'whitespace-normal [overflow-wrap:anywhere]' }"
                           />
                         </div>
 
@@ -6042,146 +6230,30 @@ watch(
                       </div>
                     </template>
                   </UPopover>
-
-                  <WorkspaceBranchControl
-                    v-if="showWorkspaceBranchControl"
-                    :current-branch="workspaceCurrentBranch"
-                    :branches="workspaceAvailableBranches"
-                    :loading="workspaceGitBranchLoading"
-                    :submitting="workspaceGitBranchSubmitting"
-                    :disabled="isWorkspaceBranchControlDisabled"
-                    :error="workspaceGitBranchError"
-                    @switch-branch="(branch) => void switchWorkspaceGitBranch(branch)"
-                    @create-branch="(branch) => void createWorkspaceGitBranch(branch)"
-                  />
-
-                  <UTooltip
-                    v-if="workspaceKind === 'chat' && workspaceId && selectedProject?.projectPath"
-                    text="Workspace terminal"
-                  >
-                    <UButton
-                      type="button"
-                      :color="terminalOpen ? 'primary' : 'neutral'"
-                      :variant="terminalOpen ? 'soft' : 'ghost'"
-                      size="sm"
-                      icon="i-lucide-square-terminal"
-                      class="size-8 shrink-0 justify-center rounded-full border border-default/70"
-                      :ui="{ leadingIcon: 'size-4', base: 'px-0' }"
-                      :aria-pressed="terminalOpen"
-                      aria-label="Toggle workspace terminal"
-                      @click="terminalOpen = !terminalOpen"
-                    />
-                  </UTooltip>
                 </div>
 
-                <div class="ml-auto flex shrink-0 items-center">
-                  <UPopover
-                    v-if="showContextIndicator"
-                    :content="{ side: 'top', align: 'end' }"
-                    arrow
-                  >
-                    <button
-                      type="button"
-                      class="flex h-8 shrink-0 items-center gap-2 px-0 text-left text-muted"
-                    >
-                      <span class="relative flex size-7 items-center justify-center">
-                        <svg
-                          viewBox="0 0 36 36"
-                          class="size-7 -rotate-90"
-                          aria-hidden="true"
-                        >
-                          <circle
-                            cx="18"
-                            cy="18"
-                            r="15.5"
-                            fill="none"
-                            stroke-width="3"
-                            pathLength="100"
-                            class="stroke-current text-muted/20"
-                            stroke-dasharray="100 100"
-                          />
-                          <circle
-                            cx="18"
-                            cy="18"
-                            r="15.5"
-                            fill="none"
-                            stroke-width="3"
-                            pathLength="100"
-                            class="stroke-current text-primary"
-                            stroke-linecap="round"
-                            :stroke-dasharray="`${contextUsedPercent} 100`"
-                          />
-                        </svg>
-                        <span class="absolute text-[9px] font-semibold text-highlighted">
-                          {{ contextIndicatorLabel }}
-                        </span>
-                      </span>
-                    </button>
+                <VoiceComposerControls
+                  :capability="realtimeVoiceCapability"
+                  :session-state="realtimeVoiceState"
+                  :activity="realtimeVoiceActivity"
+                  :microphone-enabled="realtimeVoiceMicrophoneEnabled"
+                  :output-muted="realtimeVoiceOutputMuted"
+                  :autoplay-blocked="realtimeVoiceAutoplayBlocked"
+                  :error="realtimeVoiceError"
+                  :active-elsewhere="realtimeVoiceActiveElsewhere"
+                  :session-kind="realtimeVoiceSessionKind"
+                  @connect="void connectRealtimeVoice()"
+                  @toggle-microphone="toggleRealtimeVoiceMicrophone"
+                  @toggle-output="void toggleRealtimeVoiceOutput()"
+                  @stop="void stopRealtimeVoice()"
+                />
 
-                    <template #content>
-                      <div class="w-72 space-y-3 p-4">
-                        <div class="space-y-1">
-                          <div class="text-xs font-semibold text-primary">
-                            Context window
-                          </div>
-                          <div class="text-sm font-medium text-highlighted">
-                            {{ selectedModelOption?.displayName ?? 'Selected model' }}
-                          </div>
-                        </div>
-
-                        <div class="grid grid-cols-2 gap-3 text-sm">
-                          <div class="rounded-2xl border border-default bg-elevated/35 px-3 py-2">
-                            <div class="text-[11px] font-medium text-muted">
-                              Remaining
-                            </div>
-                            <div class="mt-1 font-semibold text-highlighted">
-                              {{ Math.round(contextWindowState.remainingPercent ?? 0) }}%
-                            </div>
-                            <div class="text-xs text-muted">
-                              {{ formatCompactTokenCount(contextWindowState.remainingTokens ?? 0) }} tokens
-                            </div>
-                          </div>
-                          <div class="rounded-2xl border border-default bg-elevated/35 px-3 py-2">
-                            <div class="text-[11px] font-medium text-muted">
-                              Used
-                            </div>
-                            <div class="mt-1 font-semibold text-highlighted">
-                              {{ formatCompactTokenCount(contextWindowState.usedTokens ?? 0) }}
-                            </div>
-                            <div class="text-xs text-muted">
-                              of {{ formatCompactTokenCount(contextWindowState.contextWindow ?? 0) }}
-                            </div>
-                          </div>
-                        </div>
-
-                        <div class="grid grid-cols-2 gap-3 text-sm">
-                          <div class="rounded-2xl border border-default bg-elevated/35 px-3 py-2">
-                            <div class="text-[11px] font-medium text-muted">
-                              Input
-                            </div>
-                            <div class="mt-1 font-semibold text-highlighted">
-                              {{ formatCompactTokenCount(tokenUsage?.totalInputTokens ?? 0) }}
-                            </div>
-                            <div class="text-xs text-muted">
-                              cached {{ formatCompactTokenCount(tokenUsage?.totalCachedInputTokens ?? 0) }}
-                            </div>
-                          </div>
-                          <div class="rounded-2xl border border-default bg-elevated/35 px-3 py-2">
-                            <div class="text-[11px] font-medium text-muted">
-                              Output
-                            </div>
-                            <div class="mt-1 font-semibold text-highlighted">
-                              {{ formatCompactTokenCount(tokenUsage?.totalOutputTokens ?? 0) }}
-                            </div>
-                            <div class="text-xs text-muted">
-                              effort {{ formatReasoningEffortLabel(selectedEffort) }}
-                            </div>
-                          </div>
-                        </div>
-                      </div>
-                    </template>
-                  </UPopover>
-                </div>
+                <ComposerSubmitControls
+                  :status="status"
+                  :has-draft-content="hasDraftContent"
+                  :disabled="isComposerDisabled || sendMessageLocked"
+                  @stop="stopActiveTurn"
+                />
               </div>
             </template>
           </UChatPrompt>
