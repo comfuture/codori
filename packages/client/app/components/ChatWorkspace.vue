@@ -318,21 +318,13 @@ const {
 } = useChatSubmitGuard()
 const {
   attachments,
-  isDragging,
+  promptFiles,
   isUploading,
   error: attachmentError,
-  fileInput,
   removeAttachment,
   replaceAttachments,
   clearAttachments,
   discardSnapshot,
-  openFilePicker,
-  onFileInputChange,
-  onPaste,
-  onDragEnter,
-  onDragLeave,
-  onDragOver,
-  onDrop,
   uploadAttachments
 } = useChatAttachments(workspaceScope)
 const input = ref('')
@@ -1799,18 +1791,6 @@ const syncChatSessionTitleFromThread = (thread: { name: string | null, preview: 
       syncChatSessionTitle(initialTitle)
     }
   }
-}
-
-const formatAttachmentSize = (size: number) => {
-  if (size >= 1024 * 1024) {
-    return `${(size / (1024 * 1024)).toFixed(1)} MB`
-  }
-
-  if (size >= 1024) {
-    return `${Math.round(size / 1024)} KB`
-  }
-
-  return `${size} B`
 }
 
 const isTextareaElement = (value: unknown): value is HTMLTextAreaElement =>
@@ -5539,16 +5519,9 @@ watch(
           @start="(submissionId) => void startQueuedPrompt(submissionId)"
         />
 
-        <div
-          class="relative"
-          @dragenter="onDragEnter"
-          @dragleave="onDragLeave"
-          @dragover="onDragOver"
-          @drop="onDrop"
-        >
+        <div class="group/composer relative">
           <div
-            v-if="isDragging"
-            class="pointer-events-none absolute inset-0 z-10 flex items-center justify-center rounded-3xl border border-dashed border-primary/50 bg-primary/10 text-sm font-medium text-primary backdrop-blur-sm"
+            class="pointer-events-none absolute inset-0 z-10 hidden items-center justify-center rounded-3xl border border-dashed border-primary/50 bg-primary/10 text-sm font-medium text-primary backdrop-blur-sm group-has-[[data-dragging=true]]/composer:flex"
           >
             Drop images to attach them
           </div>
@@ -5779,13 +5752,15 @@ watch(
           <UChatPrompt
             ref="chatPromptRef"
             v-model="input"
+            v-model:files="promptFiles"
+            accept="image/*"
             :placeholder="composerPlaceholder"
             :error="submitError"
             :disabled="isComposerDisabled"
             :spellcheck="false"
             :ui="{
               root: 'px-2.5 pt-1 pb-2',
-              base: 'cd-composer px-2.5 pt-1 pb-1.5'
+              base: 'cd-composer px-2.5 pt-1 pb-1.5 max-sm:placeholder-shown:min-h-15'
             }"
             autoresize
             @submit.prevent="sendMessage"
@@ -5798,46 +5773,19 @@ watch(
             @select="syncPromptSelectionFromDom"
             @compositionstart="onCompositionStart"
             @compositionend="onCompositionEnd"
-            @paste="onPaste"
           >
-            <template
-              v-if="attachments.length"
-              #header
-            >
-              <div
-                class="flex flex-wrap gap-2 pb-2"
-              >
-                <div
-                  v-for="attachment in attachments"
-                  :key="attachment.id"
-                  class="flex max-w-full items-center gap-2 rounded-2xl border border-default bg-elevated/35 px-2 py-1.5"
-                >
-                  <img
-                    :src="attachment.previewUrl"
-                    :alt="attachment.name"
-                    class="size-10 rounded-xl object-cover"
-                  >
-                  <div class="min-w-0">
-                    <div class="max-w-40 truncate text-xs font-medium text-highlighted">
-                      {{ attachment.name }}
-                    </div>
-                    <div class="text-[11px] text-muted">
-                      {{ formatAttachmentSize(attachment.size) }}
-                    </div>
-                  </div>
-                  <UButton
-                    type="button"
-                    color="neutral"
-                    variant="ghost"
-                    size="xs"
-                    icon="i-lucide-x"
-                    :disabled="isComposerDisabled"
-                    class="rounded-full"
-                    :aria-label="`Remove ${attachment.name}`"
-                    @click="removeAttachment(attachment.id)"
-                  />
-                </div>
-              </div>
+            <template #files>
+              <UChatAttachment
+                v-for="attachment in attachments"
+                :key="attachment.id"
+                :file="attachment.file"
+                :url="attachment.previewUrl"
+                size="sm"
+                :status="isUploading ? 'uploading' : 'idle'"
+                :removable="!isComposerDisabled"
+                :ui="{ name: 'max-w-40' }"
+                @remove="removeAttachment(attachment.id)"
+              />
             </template>
 
             <UChatPromptSubmit
@@ -5845,16 +5793,7 @@ watch(
               @stop="stopActiveTurn"
             />
 
-            <template #footer>
-              <input
-                ref="fileInput"
-                type="file"
-                accept="image/*"
-                class="hidden"
-                :disabled="isComposerDisabled"
-                @change="onFileInputChange"
-              >
-
+            <template #footer="{ open }">
               <div class="flex w-full flex-wrap items-center gap-2 pt-1">
                 <div class="flex min-w-0 flex-1 flex-wrap items-center gap-2">
                   <UButton
@@ -5867,7 +5806,7 @@ watch(
                     class="size-8 shrink-0 justify-center rounded-full border border-default/70"
                     :ui="{ leadingIcon: 'size-4', base: 'px-0' }"
                     aria-label="Attach image"
-                    @click="openFilePicker"
+                    @click="open"
                   />
 
                   <VoiceComposerControls
