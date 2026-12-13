@@ -369,7 +369,7 @@ const mountSidebar = (props: Record<string, unknown> = {}) => {
     global: {
       stubs: {
         UModal: defineComponent({
-          props: ['title', 'description'],
+          props: { title: { type: String, required: true }, description: { type: String, required: true } },
           setup: (props, { slots }) => () => h('div', [props.title, props.description, slots.body?.()])
         }),
         UFormField: { template: '<div><slot /></div>' },
