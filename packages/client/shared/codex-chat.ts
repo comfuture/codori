@@ -984,6 +984,7 @@ export const reconcileHistoryMessages = (
     const received = local.parts[0]
     const saved = message.parts[0]
     if (local.pending && received?.type === 'text' && saved?.type === 'text') {
+      if (!message.pending && received.text === saved.text) return message
       if (received.text.startsWith(saved.text)) return local
       // An in-flight reconnect may recover B while delta C has already turned
       // baseline A into AC. Append only the suffix absent from the snapshot.
