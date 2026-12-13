@@ -640,6 +640,36 @@ describe('project sidebar inline threads', () => {
     expect(wrapper.get('[role="alert"]').text()).toContain('Could not update read status')
   })
 
+  it('refreshes conflicts without retrying, reconciles off-screen marks and re-reads on reconnect', async () => {
+    const list = createDeferred<ThreadListResponse>()
+    mockRpcRequest.mockReturnValueOnce(list.promise)
+    const wrapper = mountSidebar({ collapsed: false })
+    await waitForSidebar()
+    const readState = { revision: 'new', firstUnread: { type: 'threadStart' as const } }
+    for (const threadId of ['thread-1', 'other']) {
+      emitRpcNotification({ method: 'thread/readState/changed', params: { threadId, readState } })
+    }
+    list.resolve({ ...makeThreadListResponse(1), readStates: null })
+    await waitForSidebar()
+    expect(wrapper.findAll('[aria-label="Mark as read"]')).toHaveLength(1)
+    mockRpcRequest.mockRejectedValueOnce(Object.assign(new Error('Conflict'), {
+      code: -32600, data: { reason: 'readStateConflict' }
+    })).mockResolvedValueOnce({
+      ...makeThreadReadResponse({ id: 'thread-1' }), readState: { revision: 'next', firstUnread: null }
+    })
+    await wrapper.get('[aria-label="Mark as read"]').trigger('click')
+    await waitForSidebar()
+    expect(wrapper.get('[role="alert"]').text()).toContain('Read status changed')
+    expect(wrapper.find('[aria-label="Mark as unread"]').exists()).toBe(true)
+    mockRpcRequest.mockResolvedValueOnce({ ...makeThreadListResponse(1), readStates: { 'thread-1': readState } })
+    const connection = mockRpcConnectionSubscribe.mock.calls.at(-1)![0]
+    connection('disconnected')
+    connection('connected')
+    await waitForSidebar()
+    expect(wrapper.find('[aria-label="Mark as read"]').exists()).toBe(true)
+    expect(mockRpcRequest.mock.calls.filter(([method]) => method === 'thread/readState/update')).toHaveLength(1)
+  })
+
   it('renders selected project threads inline without project status dots', async () => {
     mockProjects.value = mockProjects.value.map(project => project.projectId === 'codori'
       ? { ...project, projectName: 'Codori Console' }

@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import {
   isThreadSummaryRunning,
   normalizeThreadTitleCandidate,
@@ -230,5 +230,40 @@ describe('thread summaries', () => {
       updatedAt: 20,
       status: { type: 'idle' }
     }])
+  })
+})
+
+describe('workspace receipts', () => {
+  it('preserves live marks over delayed lists without changing order or adding unrelated rows', () => {
+    const { receipts, setThreads, threads } = createSummaries()
+    setThreads([{ id: 'b', title: 'B', updatedAt: 2 }, { id: 'a', title: 'A', updatedAt: 1 }])
+    const started = receipts.begin()
+    const unread = { revision: 'opaque', firstUnread: { type: 'threadStart' as const } }
+    receipts.hydrate('a', unread)
+    receipts.hydrate('other', unread)
+    receipts.hydrate('a', null, started)
+    expect(receipts.states.get('a')).toEqual(unread)
+    expect(threads.value.map(row => row.id)).toEqual(['b', 'a'])
+    expect(createSummaries().receipts.states.get('a')).toBeUndefined()
+    receipts.hydrate('a', undefined, receipts.begin())
+    expect(receipts.states.has('a')).toBe(false)
+  })
+
+  it('guards a manual write against an in-flight list and disables unsupported updates', async () => {
+    const { receipts } = createSummaries()
+    const previous = { revision: 'v', firstUnread: null }
+    receipts.hydrate('a', previous)
+    const request = vi.fn().mockResolvedValueOnce({ readState: { revision: 'x', firstUnread: { type: 'threadStart' } } })
+      .mockRejectedValueOnce(Object.assign(new Error('Unavailable'), { code: -32601 }))
+    const writing = receipts.update({ request }, 'a', previous)
+    const started = receipts.begin()
+    await writing
+    receipts.hydrate('a', previous, started)
+    expect(receipts.states.get('a')?.revision).toBe('x')
+    await receipts.update({ request }, 'a', receipts.states.get('a')!)
+    receipts.hydrate('a', previous)
+    await receipts.update({ request }, 'a', previous)
+    expect(request).toHaveBeenCalledTimes(2)
+    expect(receipts.states.size).toBe(0)
   })
 })

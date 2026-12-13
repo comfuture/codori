@@ -1,3 +1,4 @@
+import { createThreadReceipts, type ThreadReceipts } from './threadReceipts'
 import { ref, type Ref } from 'vue'
 import type { Thread } from '~~/shared/generated/codex-app-server/v2/Thread'
 import type { ThreadActiveFlag } from '~~/shared/generated/codex-app-server/v2/ThreadActiveFlag'
@@ -30,6 +31,7 @@ type ThreadStatusOverride = {
 }
 
 type ThreadSummariesPublicState = {
+  receipts: ThreadReceipts
   threads: Ref<ThreadSummary[]>
   loading: Ref<boolean>
   error: Ref<string | null>
@@ -172,6 +174,7 @@ export function renameThreadSummary(
 }
 
 const createState = (): ThreadSummariesState => ({
+  receipts: createThreadReceipts(),
   threads: ref<ThreadSummary[]>([]),
   loading: ref(false),
   error: ref<string | null>(null),
@@ -209,6 +212,7 @@ const resolveHydratedStatus = (
 }
 
 const createApi = (state: ThreadSummariesState): UseThreadSummariesResult => ({
+  receipts: state.receipts,
   threads: state.threads,
   loading: state.loading,
   error: state.error,
@@ -262,6 +266,7 @@ const createApi = (state: ThreadSummariesState): UseThreadSummariesResult => ({
     )
   },
   removeThreadSummary: (threadId: string) => {
+    state.receipts.hydrate(threadId, null)
     state.statusOverrides.delete(threadId)
     state.threads.value = state.threads.value.filter(thread => thread.id !== threadId)
   }
