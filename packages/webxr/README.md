@@ -77,7 +77,7 @@ Status window:
 
 The status view uses a translucent, saturated lime treatment distinct from cyan panes, with rounded outer corners and the same soft canvas-border glow language as panes and transcript bubbles. It shows the authoritative primary and secondary Codex quota windows, localized reset times, current-thread context remaining only when known, connection/voice state, pane count, and thread/workspace identity. Sparse `account/rateLimits/updated` buckets merge by `limitId` into the last `account/rateLimits/read` snapshot; unknown quota or context is labeled unavailable rather than rendered as zero/full.
 
-Initial actions are `Passthrough`, `Recenter workspace`, the live voice/resume-audio action, `Reduced effects`, and `Exit immersive`. Each registry item carries a stable id, state, availability/disabled reason, callback, and input policy so additional actions can be added without changing the status surface architecture.
+Initial actions are `Passthrough`, `Recenter workspace`, the live voice/resume-audio action, `Voice history`, `Reduced effects`, and `Exit immersive`. Each registry item carries a stable id, state, availability/disabled reason, callback, and input policy so additional actions can be added without changing the status surface architecture.
 
 Controller:
 
@@ -98,6 +98,8 @@ Tracked hand:
 - remote pinch never activates status-window actions, which retain the direct-touch-only hand policy
 
 Native and synthesized primary actions are de-duplicated. Preferred hints follow the most recently used connected source independently per hand, so a valid hand can replace an unused/disconnected controller without a session restart. Competing grabs have one deterministic owner, and input-source or required-joint loss releases hover, grab, and held-scroll state.
+
+In `Voice history`, use `All sessions` to browse beyond the current call, then `Next session` to cycle through saved calls. Page controls move through the selected transcript. `Load more` reads additional stored events, and `Refresh` checks for newly saved captions. These actions leave live speech and the microphone alone.
 
 The central agent-light orb starts voice only while voice is inactive. Its hit target is removed throughout permission, offer creation, startup, connected, and stopping states, preventing an accidental touch from ending an active session; intentional stopping remains available from the status window.
 

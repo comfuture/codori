@@ -1,3 +1,4 @@
+import type { VoiceHistorySnapshot } from '@codori/client/shared/voice-history'
 import type {
   ContextWindowState,
   TokenUsageSnapshot
@@ -15,6 +16,12 @@ export type StatusActionId =
   | 'passthrough'
   | 'recenter'
   | 'voice'
+  | 'history'
+  | 'history-session'
+  | 'history-load'
+  | 'history-previous'
+  | 'history-next'
+  | 'history-back'
   | 'reduced-effects'
   | 'exit'
 
@@ -41,6 +48,7 @@ export type StatusWindowSnapshot = {
   workspaceLabel: string | null
   sessionLabel: string
   actions: StatusAction[]
+  history?: VoiceHistorySnapshot
 }
 
 export type StatusQuotaRow = {
@@ -136,6 +144,21 @@ export type StatusActionState = {
   reducedEffects: boolean
 }
 
+const historyButton = (id: StatusActionId, label: string, available = true): StatusAction => ({
+  id, label, available, presentation: 'button', checked: null,
+  state: null, disabledReason: null, inputPolicy: 'any'
+})
+
+export const historyActions = (history: VoiceHistorySnapshot, page: number, count: number) => [
+  historyButton('history-previous', 'Previous page', page > 0),
+  historyButton('history-next', 'Next page', page + 1 < count),
+  historyButton('history-session', history.scoped ? 'All sessions' : 'Next session',
+    history.status !== 'loading' && (history.scoped || history.sessionIds.length > 1)),
+  historyButton('history-load', history.hasMore && history.status === 'ready' ? 'Load more' : 'Refresh',
+    history.status !== 'loading'),
+  historyButton('history-back', 'Back to status')
+]
+
 export const createStatusActions = (
   state: StatusActionState
 ): StatusAction[] => [{
@@ -174,7 +197,7 @@ export const createStatusActions = (
     ? 'Realtime voice is unavailable.'
     : null,
   inputPolicy: 'controller-or-touch'
-}, {
+}, historyButton('history', 'Voice history'), {
   id: 'reduced-effects',
   label: 'Reduced effects',
   state: state.reducedEffects ? 'On' : 'Off',

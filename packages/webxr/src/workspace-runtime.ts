@@ -1,3 +1,4 @@
+import { VoiceHistory, type VoiceHistorySnapshot } from '@codori/client/shared/voice-history'
 import { readThreadHistory, resumeForHistory } from '@codori/client/shared/thread-history'
 import { canDisplayAgentMessage } from '@codori/client/shared/codex-chat'
 import {
@@ -68,6 +69,7 @@ export type WorkspaceRuntimeSnapshot = {
   activity: RealtimeVisualActivity
   generation: number
   transcripts: RealtimeTranscriptState['segments']
+  savedVoice: VoiceHistorySnapshot
   panels: SpatialPanelSnapshot[]
   error: string | null
   thread: Thread | null
@@ -186,6 +188,8 @@ const backgroundPanel = (
 
 export class WorkspaceRuntime {
   readonly client: CodexRpcClient
+  readonly voiceHistory: VoiceHistory
+  private savedVoice: VoiceHistorySnapshot
 
   private readonly now: () => number
 
@@ -251,6 +255,11 @@ export class WorkspaceRuntime {
         configuredHttpBase: options.httpBase
       })
     )
+    this.voiceHistory = new VoiceHistory(this.client, options.identity.threadId, snapshot => {
+      this.savedVoice = snapshot
+      this.emit()
+    })
+    this.savedVoice = this.voiceHistory.snapshot()
   }
 
   subscribe(listener: (snapshot: WorkspaceRuntimeSnapshot) => void) {
@@ -267,6 +276,7 @@ export class WorkspaceRuntime {
       activity: this.activity,
       generation: this.generation,
       transcripts: [...this.transcriptState.segments],
+      savedVoice: this.savedVoice,
       panels: this.panelModel.snapshots(),
       error: this.error,
       thread: this.thread,
@@ -317,6 +327,7 @@ export class WorkspaceRuntime {
         this.connection = state
         if (state === 'connected') this.resumeAfterDisconnect()
         if (state === 'disconnected') {
+          this.voiceHistory.invalidate()
           this.needsResume = this.thread !== null
           this.error = 'The Codex connection disconnected. Return to 2D or retry the immersive workspace.'
           this.activity = 'error'
@@ -347,7 +358,10 @@ export class WorkspaceRuntime {
     if (turnRevision === this.turnRevision) {
       this.activeTurnId = this.thread.turns.findLast(turn => turn.status === 'inProgress')?.id ?? null
     }
-    if (this.needsResume) this.error = null
+    if (this.needsResume) {
+      this.error = null
+      void this.voiceHistory.reconnect()
+    }
     this.needsResume = false
     if (!this.realtimeStarted) this.activity = this.activeTurnId ? 'working' : 'idle'
     for (const turn of this.thread.turns) {
@@ -504,6 +518,7 @@ export class WorkspaceRuntime {
           this.generation
         )
         this.activity = 'listening'
+        this.voiceHistory.started(notification.params.realtimeSessionId)
         this.error = null
         break
       case 'thread/tokenUsage/updated':
@@ -720,6 +735,7 @@ export class WorkspaceRuntime {
 
   async dispose() {
     this.disposed = true
+    this.voiceHistory.invalidate()
     this.stopTimers()
     this.releaseNotification?.()
     this.releaseNotification = null

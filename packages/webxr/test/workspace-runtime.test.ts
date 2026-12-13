@@ -385,3 +385,77 @@ describe('immersive workspace runtime', () => {
     await runtime.dispose()
   })
 })
+
+describe('immersive saved voice captions', () => {
+  it('recovers missed speech without changing live captions and discards stale generations', async () => {
+    const threadId = 'voice-thread'
+    let notify!: (notification: CodexRpcNotification) => void
+    let connection!: (state: CodexRpcConnectionState) => void
+    const history = {
+      coverage: 'ready', snapshotEnd: 6, projectedThroughItemIndex: 6, nextCursor: null,
+      data: [
+        { position: 3, item: { type: 'frame', id: 'f3', realtimeSessionId: 'a',
+          channels: { voice_transcript: { role: 'assistant', text: 'Recovered' } } } },
+        ...[1, 2, 4].map(position => ({
+          position, item: { type: 'transcriptSegment', id: String(position),
+            realtimeSessionId: position === 4 ? 'b' : 'a', role: 'user', text: 'Repeat' }
+        })),
+        { position: 5, item: { type: 'bemItemPromoted', id: 'promoted', realtimeSessionId: 'a' } }
+      ]
+    }
+    const read = vi.fn(async () => history)
+    const request = vi.fn(async (method: string, params: unknown) => {
+      if (method === 'thread/realtime/list') return read()
+      if (method === 'thread/resume' || method === 'thread/read') {
+        return { thread: { id: threadId, ephemeral: false, turns: [] } }
+      }
+      if (method === 'thread/backgroundTerminals/list') return { data: [], nextCursor: null }
+      if (method === 'account/rateLimits/read') return {}
+      throw new Error(`Unexpected ${method} ${String(params)}`)
+    })
+    const runtime = new WorkspaceRuntime({
+      identity: { workspace: { kind: 'chat', id: 'demo' }, threadId },
+      client: {
+        connect: vi.fn(), close: vi.fn(), request,
+        subscribe: (listener: typeof notify) => { notify = listener; return () => {} },
+        subscribeConnectionState: (listener: typeof connection) => { connection = listener; return () => {} }
+      } as unknown as CodexRpcClient,
+      setInterval: vi.fn(() => 1) as unknown as typeof globalThis.setInterval,
+      clearInterval: vi.fn() as unknown as typeof globalThis.clearInterval
+    })
+    const started = (realtimeSessionId: string | null) => notify({
+      method: 'thread/realtime/started',
+      params: { threadId, realtimeSessionId, version: 'v2' }
+    })
+    await runtime.start()
+    started('a')
+    notify({ method: 'thread/realtime/transcript/delta', params: { threadId, role: 'assistant', delta: 'Rec' } })
+    const live = runtime.snapshot().transcripts
+    connection('disconnected')
+    connection('connected')
+    await runtime.start()
+    expect(request).toHaveBeenCalledWith('thread/realtime/list', { threadId, sessionId: 'a', order: 'position', limit: 100 })
+    expect(runtime.snapshot().savedVoice.captions.map(c => c.text)).toEqual(['Repeat', 'Repeat', 'Recovered'])
+    expect(runtime.snapshot().transcripts).toEqual(live)
+    expect(runtime.snapshot().panels).toEqual([])
+
+    let resolve!: (value: typeof history) => void
+    read.mockImplementationOnce(() => new Promise(done => { resolve = done }))
+    const stale = runtime.voiceHistory.load()
+    started('b')
+    resolve(history)
+    await stale
+    expect(runtime.snapshot().savedVoice).toMatchObject({ selected: 'b', captions: [] })
+    await runtime.voiceHistory.load()
+    expect(runtime.snapshot().savedVoice.captions.map(c => c.id)).toEqual(['4'])
+    started(null)
+    await runtime.voiceHistory.load()
+    expect(runtime.snapshot().savedVoice.sessionIds).toEqual(['a', 'b'])
+    runtime.voiceHistory.select('a')
+    expect(runtime.snapshot().savedVoice.captions.map(c => c.id)).toEqual(['1', '2', 'f3'])
+    expect(runtime.snapshot().transcripts).toEqual([])
+    expect(request.mock.calls.filter(([method]) => method.startsWith('thread/realtime/'))
+      .every(([method]) => method === 'thread/realtime/list')).toBe(true)
+    await runtime.dispose()
+  })
+})

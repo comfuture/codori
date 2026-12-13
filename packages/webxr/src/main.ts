@@ -105,6 +105,7 @@ let releaseVoice: (() => void) | null = null
 let startingRuntime: Promise<void> | null = null
 let returningTo2d = false
 let voiceRequested = false
+let historyOpen = false
 let lastWorkspaceError: string | null = null
 let latestWorkspace: WorkspaceRuntimeSnapshot | null = null
 let latestVoice: RealtimeConversationSnapshot | null = null
@@ -146,6 +147,7 @@ const updateStatusWindow = () => {
     environmentBlendMode: blendMode
   })
   immersiveScene.setStatusWindowSnapshot({
+    history: historyOpen ? latestWorkspace.savedVoice : undefined,
     rateLimits: latestWorkspace.rateLimits,
     context: latestWorkspace.context,
     connection: latestWorkspace.connection,
@@ -265,6 +267,8 @@ const ensureScene = async () => {
           },
           onAsyncQuestionAction: action => { void workspaceRuntime?.handleAsyncQuestionAction(action) },
           onStatusOpened: () => {
+            historyOpen = false
+            updateStatusWindow()
             soundEffects.playStatusOpen()
           },
           onStatusClosed: () => {
@@ -460,6 +464,28 @@ const handleStatusAction = async (action: StatusActionId) => {
       break
     case 'recenter':
       immersiveScene?.recenterWorkspace()
+      break
+    case 'history':
+    case 'history-load':
+      historyOpen = true
+      updateStatusWindow()
+      await workspaceRuntime?.voiceHistory.load()
+      break
+    case 'history-session': {
+      const history = latestWorkspace?.savedVoice
+      if (!history) break
+      if (history.scoped) {
+        await workspaceRuntime?.voiceHistory.browseSessions()
+      } else {
+        const ids = history.sessionIds
+        const next = ids[(ids.indexOf(history.selected ?? '') + 1) % ids.length]
+        if (next) workspaceRuntime?.voiceHistory.select(next)
+      }
+      break
+    }
+    case 'history-back':
+      historyOpen = false
+      updateStatusWindow()
       break
     case 'voice':
       await toggleVoice()
