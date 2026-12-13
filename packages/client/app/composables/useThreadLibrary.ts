@@ -1,6 +1,7 @@
 import { onScopeDispose, ref, watch, type Ref } from 'vue'
 import type { ThreadMemoryReadParams, ThreadMemoryReadResponse } from '~~/shared/generated/codex-app-server/v2'
 import { isUnsupportedHistoryMethod } from '~~/shared/thread-history'
+import { useThreadAction } from './useThreadActions'
 import type { RpcWorkspace } from '~~/shared/workspace'
 
 type MemoryClient = {
@@ -17,7 +18,7 @@ export const useThreadLibrary = (
   threadId: Readonly<Ref<string | null>>,
   getClient: () => MemoryClient
 ) => {
-  const panel = ref<'memory' | null>(null)
+  const panel = ref<'memory' | 'resources' | null>(null)
   const memory = ref<ThreadMemory>({ status: 'empty' })
   let generation = 0
 
@@ -29,6 +30,12 @@ export const useThreadLibrary = (
 
   watch([workspace, threadId], close, { flush: 'sync' })
   onScopeDispose(close)
+
+  const openResources = () => {
+    if (!threadId.value || !getClient().isConnected()) return
+    close()
+    panel.value = 'resources'
+  }
 
   const readMemory = async () => {
     const id = threadId.value
@@ -51,5 +58,21 @@ export const useThreadLibrary = (
     }
   }
 
-  return { panel, memory, readMemory, close }
+  useThreadAction(workspace, {
+    id: 'thread-memory',
+    label: 'Thread memory',
+    icon: 'i-lucide-brain',
+    disabled: () => !threadId.value,
+    onSelect: readMemory
+  })
+
+  useThreadAction(workspace, {
+    id: 'thread-resources',
+    label: 'Thread resources',
+    icon: 'i-lucide-library',
+    disabled: () => !threadId.value,
+    onSelect: openResources
+  })
+
+  return { panel, memory, readMemory, openResources, close }
 }

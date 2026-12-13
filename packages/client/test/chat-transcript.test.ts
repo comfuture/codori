@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Thread } from '../shared/generated/codex-app-server/v2/Thread'
+import { inlineResources } from '../shared/thread-resources'
 import type { Turn } from '../shared/generated/codex-app-server/v2/Turn'
 import {
   ITEM_PART,
@@ -80,6 +81,21 @@ const makeThread = (input: Pick<Thread, 'id' | 'preview' | 'cwd' | 'createdAt' |
 })
 
 describe('chat transcript stability', () => {
+  it('keeps occurrence identity for loaded search results without executing opaque result data', () => {
+    const turn = makeTurn({
+      id: 'turn', status: 'completed', error: null,
+      items: [{
+        type: 'webSearch', id: 'search', query: 'query', action: { type: 'openPage', url: 'https://example.test/read' },
+        results: [{ url: 'https://example.test/source', title: 'Source' }, { url: 'data:text/html,invalid' }, 42]
+      }]
+    })
+    const messages = threadToMessages({ historyMode: 'paginated', turns: [turn] })
+    const rows = messages.flatMap(inlineResources)
+    expect(rows.map(row => row.href).filter(Boolean)).toEqual(['https://example.test/read', 'https://example.test/source'])
+    expect(rows.every(row => row.itemId === 'search' && row.turnId === 'turn')).toBe(true)
+    expect(rows.at(-1)?.unavailable).toBe('Link unavailable')
+  })
+
   it('preserves structured async questions in streamed replacements and reloaded history', () => {
     const item = asAgentMessageItem({
       id: 'question', text: 'Choose a direction', delivery: 'async',

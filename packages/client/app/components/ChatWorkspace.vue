@@ -10,6 +10,7 @@ import {
   watch
 } from 'vue'
 import LocalFileViewerModal from './LocalFileViewerModal.vue'
+import ThreadResources from './ThreadResources.vue'
 import ThreadLibraryDrawer from './ThreadLibraryDrawer.vue'
 import { useThreadLibrary } from '../composables/useThreadLibrary'
 import GoalDrawer from './GoalDrawer.vue'
@@ -2691,14 +2692,6 @@ const libraryThreadId = computed(() => {
 const { panel: libraryPanel, memory, readMemory, close: closeLibrary } = useThreadLibrary(
   workspaceScope, libraryThreadId, getRuntimeClient
 )
-useThreadAction(workspaceScope, {
-  id: 'thread-memory',
-  label: 'Thread memory',
-  icon: 'i-lucide-brain',
-  disabled: () => !libraryThreadId.value,
-  onSelect: readMemory
-})
-
 
 const isBusy = computed(() =>
   isWorkflowBusy.value
@@ -6356,11 +6349,21 @@ watch(
   />
 
   <ThreadLibraryDrawer
-    v-if="libraryPanel"
-    :memory="memory"
+    v-if="libraryPanel && libraryThreadId"
+    :memory="libraryPanel === 'memory' ? memory : undefined"
     @close="closeLibrary"
     @refresh="readMemory"
-  />
+  >
+    <ThreadResources
+      v-if="libraryPanel === 'resources'"
+      :thread-id="libraryThreadId"
+      :client="getRuntimeClient()"
+      :workspace="workspaceScope"
+      :messages="messages"
+      :reveal-source="history.revealSource"
+      @close="closeLibrary"
+    />
+  </ThreadLibraryDrawer>
   <LocalFileViewerModal />
 
   <ReviewStartDrawer
