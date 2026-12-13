@@ -55,7 +55,7 @@ const setup = (first = 'latest') => {
     frame.clear()
     await flushPromises()
   }
-  return { wrapper, request, show, receipts, finding, delivery }
+  return { wrapper, request, show, receipts, finding, delivery, messages }
 }
 
 afterEach(() => {
@@ -102,5 +102,14 @@ it('never retries a conflict even when the refreshed marker is in the viewport',
   await show(220)
   expect(request.mock.calls.map(([method]) => method)).toEqual(['thread/readState/update', 'thread/read'])
   expect(receipts.states.get('thread')?.revision).toBe('changed')
+  wrapper.unmount()
+})
+
+it('checks delivery again if a pending acknowledgement was redacted', async () => {
+  const { wrapper, request, show, messages } = setup()
+  await show(450)
+  messages.value = messages.value.map(row => ({ ...row, redacted: true }))
+  await show(240)
+  expect(request).not.toHaveBeenCalled()
   wrapper.unmount()
 })

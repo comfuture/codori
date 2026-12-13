@@ -39,7 +39,7 @@ export const useVisibleReceipt = (options: {
   const atStart = ref(false)
   const jumping = ref(false)
   const notice = ref('')
-  const candidate = shallowRef<{ id: string, revision: string } | null>(null)
+  const candidate = shallowRef<{ id: string, turnId: string, revision: string } | null>(null)
   let frame = 0
   let opened = false
   let firstSeen = false
@@ -55,7 +55,10 @@ export const useVisibleReceipt = (options: {
       if (!current || !id || !previous?.firstUnread || previous.revision !== current.revision
         || options.finding.value || receipts.pending.has(id) || !viewport.value) return
       if (marker.value && isResultVisible(viewport.value, marker.value)) firstSeen = true
-      if (!firstSeen || history.sourcePage.value || !isResultVisible(viewport.value, current.id)) return
+      const sameTurn = previous.firstUnread.type === 'turn' && previous.firstUnread.turnId === current.turnId
+      if ((!firstSeen && !sameTurn) || history.sourcePage.value || !isResultVisible(viewport.value, current.id)) return
+      const row = options.messages.value.findLast(message => message.id === current.id && message.turnId === current.turnId)
+      if (!row || row.redacted || row.pending) return
       candidate.value = null
       void receipts.update(options.getClient(), id, previous).then((error) => {
         if (error && threadId.value === id) notice.value = error
@@ -65,11 +68,11 @@ export const useVisibleReceipt = (options: {
 
   const delivered = (state: ThreadReadState, turn: Turn | undefined) => {
     if (!turn || turn.status !== 'completed' || state.revision !== receipt.value?.revision) return
-    const item = turn.items.findLast(item => item.type === 'agentMessage')
+    const item = turn.items?.findLast(item => item.type === 'agentMessage')
     const result = options.messages.value.findLast(row => row.turnId === turn.id
       && row.role === 'assistant' && row.parts.some(part => part.type === 'text' && part.text.trim()))
     if (!result || result.pending || result.redacted || (item && item.id !== result.id)) return
-    candidate.value = { id: result.id, revision: state.revision }
+    candidate.value = { id: result.id, turnId: turn.id, revision: state.revision }
     void nextTick(check)
   }
 
@@ -101,8 +104,9 @@ export const useVisibleReceipt = (options: {
       || receipts.pending.has(threadId.value)) return
     const turnId = state.firstUnread.turnId
     const last = options.messages.value.findLast(row => row.turnId)
-    if (last?.turnId === turnId && !last.pending && last.role === 'assistant' && !last.redacted) {
-      candidate.value = { id: last.id, revision: state.revision }
+    if (last?.turnId === turnId && !last.pending && last.role === 'assistant' && !last.redacted
+      && last.parts.some(part => part.type === 'text' && part.text.trim())) {
+      candidate.value = { id: last.id, turnId, revision: state.revision }
       void nextTick(check)
     }
   }, { flush: 'sync' })
