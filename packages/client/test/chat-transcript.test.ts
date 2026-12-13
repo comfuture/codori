@@ -16,6 +16,8 @@ import {
   removeSyntheticReviewOutputMessages,
   removeSyntheticReviewOutputMessagesInLatestTurn,
   threadToMessages,
+  prependHistoryMessages,
+  reconcileHistoryMessages,
   replaceStreamingMessage,
   upsertStreamingMessage,
   type ChatMessage
@@ -1271,5 +1273,58 @@ describe('chat transcript stability', () => {
     })
     expect(grouped[1]).toEqual(reviewCompleted[0])
     expect(grouped[2]).toEqual(reviewCompleted[1])
+  })
+})
+
+describe('paged transcript reconciliation', () => {
+  const row = (id: string, text = id, pending = false): ChatMessage => ({
+    id, role: 'assistant', pending, parts: [{ type: 'text', text }]
+  })
+
+  it('fills a gap after a long disconnect without moving pending messages or replacing live data', () => {
+    const active = row('120', 'live', true)
+    const before = [row('119'), active]
+    const refreshed = reconcileHistoryMessages(before, before, [row('131'), row('132')])
+    expect(refreshed.map(message => message.id)).toEqual(['119', '120', '131', '132'])
+    const result = prependHistoryMessages(refreshed, [row('120'), row('121'), row('121'), row('130')], '131')
+    expect(result.map(message => message.id)).toEqual(['119', '120', '121', '130', '131', '132'])
+    expect(result[1]).toBe(active)
+  })
+
+  it('combines recovered and in-flight text once, giving redaction and live completions precedence', () => {
+    const before = [row('item', 'A', true)]
+    const current = [row('item', 'AC', true)]
+    for (const saved of ['AB', 'ABC']) {
+      const merged = reconcileHistoryMessages(before, current, [row('item', saved)])
+      expect(merged[0]?.parts[0]).toMatchObject({ text: 'ABC' })
+    }
+    const hidden = { ...row('item', 'Hidden'), redacted: true }
+    expect(reconcileHistoryMessages(before, current, [hidden])).toEqual([hidden])
+    expect(reconcileHistoryMessages([hidden], [hidden], before)).toEqual([hidden])
+    const done = row('item', 'finished')
+    expect(reconcileHistoryMessages(before, [done], before)).toEqual([done])
+    expect(reconcileHistoryMessages([done], [done], before)).toEqual([done])
+  })
+
+  it('keeps earlier pages added during a refresh ahead of the live tail', () => {
+    const before = [row('latest')]
+    const current = [row('older'), ...before, row('delta')]
+    const refreshed = reconcileHistoryMessages(before, current, [row('latest', 'reauthorized')])
+    expect(refreshed.map(message => message.id)).toEqual(['older', 'latest', 'delta'])
+  })
+
+  it('retains the turn and saved item identities in a tool group', () => {
+    const deferredOutput = { threadId: 't', turnId: 'turn', itemId: 'cmd' }
+    const turn = {
+      id: 'turn', status: 'completed', items: [
+        { type: 'commandExecution', id: 'cmd', status: 'completed', deferredOutput },
+        { type: 'mcpToolCall', id: 'tool', status: 'completed' }
+      ]
+    } as unknown as Turn
+    const messages = threadToMessages({ historyMode: 'paginated', turns: [turn] })
+    expect(messages[0]).toMatchObject({ turnId: 'turn', parts: [{ data: { deferredOutput } }] })
+    expect(groupTranscriptMessages([...messages, row('answer')])[0]?.parts[0]).toMatchObject({
+      type: TOOL_GROUP_PART, data: { messages }
+    })
   })
 })
