@@ -1,46 +1,57 @@
 // @vitest-environment jsdom
 
 import { mount } from '@vue/test-utils'
-import { defineComponent } from 'vue'
 import { describe, expect, it } from 'vitest'
 import MessagePartAttachment from '../app/components/message-part/Attachment.vue'
 import type { ChatPart } from '../shared/codex-chat'
 
-const IconStub = defineComponent({
-  name: 'UIcon',
-  props: {
-    name: {
-      type: String,
-      default: ''
+const renderAttachment = (attachment: Extract<ChatPart, { type: 'attachment' }>['attachment']) =>
+  mount(MessagePartAttachment, {
+    props: {
+      workspace: { kind: 'chat', id: 'demo' },
+      part: { type: 'attachment', attachment }
+    },
+    global: {
+      stubs: {
+        UChatAttachment: true,
+        UModal: { props: ['open'], template: '<div v-if="open"><slot name="body" /></div>' }
+      }
     }
-  },
-  template: '<span data-testid="icon" :data-name="name" />'
-})
+  })
 
 describe('MessagePartAttachment', () => {
-  it('renders remote audio attachments with native playback controls', () => {
-    const part: Extract<ChatPart, { type: 'attachment' }> = {
-      type: 'attachment',
-      attachment: {
-        kind: 'audio',
-        name: 'voice-note.mp3',
-        mediaType: 'audio/mpeg',
-        url: 'data:audio/mpeg;base64,abc123'
-      }
-    }
-    const wrapper = mount(MessagePartAttachment, {
-      props: { part },
-      global: {
-        stubs: {
-          UIcon: IconStub
-        }
-      }
+  it('keeps native playback controls beside small audio cards', () => {
+    const wrapper = renderAttachment({
+      kind: 'audio', name: 'voice-note.mp3', mediaType: 'audio/mpeg', url: 'data:audio/mpeg;base64,abc123'
     })
-
+    expect(wrapper.get('u-chat-attachment-stub').attributes()).toMatchObject({
+      name: 'voice-note.mp3', size: 'sm', type: 'audio/mpeg', icon: 'i-lucide-audio-lines'
+    })
     const audio = wrapper.get('audio')
     expect(audio.attributes('src')).toBe('data:audio/mpeg;base64,abc123')
     expect(audio.attributes()).toHaveProperty('controls')
     expect(wrapper.find('img').exists()).toBe(false)
-    expect(wrapper.get('[data-testid="icon"]').attributes('data-name')).toBe('i-lucide-audio-lines')
+  })
+
+  it('opens local chat images at full size using the scoped preview URL', async () => {
+    const wrapper = renderAttachment({
+      kind: 'image', name: 'demo.png', mediaType: 'image/png', localPath: '/tmp/demo.png'
+    })
+    const card = wrapper.get('u-chat-attachment-stub')
+    expect(card.attributes()).toMatchObject({ size: 'sm', as: 'button', name: 'demo.png' })
+    expect(card.attributes('url')).toContain('/api/chats/demo/attachments/file?path=%2Ftmp%2Fdemo.png')
+    expect(wrapper.find('img').exists()).toBe(false)
+    await card.trigger('click')
+    expect(wrapper.get('img').attributes('src')).toBe(card.attributes('url'))
+  })
+
+  it('shows a non-interactive card when only a file ID is available', () => {
+    const wrapper = renderAttachment({
+      kind: 'image', name: 'image', mediaType: 'image/*', fileId: 'file-123'
+    })
+    const card = wrapper.get('u-chat-attachment-stub')
+    expect(card.attributes()).toMatchObject({ as: 'div', description: 'Preview unavailable' })
+    expect(card.attributes('url')).toBeUndefined()
+    expect(wrapper.html()).not.toContain('file-123')
   })
 })

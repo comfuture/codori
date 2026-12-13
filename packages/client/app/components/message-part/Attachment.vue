@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import { useRuntimeConfig } from '#imports'
 import { resolveAttachmentPreviewUrl, type WorkspaceAttachmentScope } from '~~/shared/chat-attachments'
 import type { ChatPart } from '~~/shared/codex-chat'
@@ -14,6 +14,7 @@ const runtimeConfig = useRuntimeConfig()
 const workspaceScope = computed<WorkspaceAttachmentScope | null>(() =>
   props.workspace ?? (props.projectId ? { kind: 'project', id: props.projectId } : null)
 )
+const previewOpen = ref(false)
 const isAudio = computed(() => props.part?.attachment.kind === 'audio')
 
 const previewUrl = computed(() => {
@@ -40,27 +41,42 @@ const previewUrl = computed(() => {
 </script>
 
 <template>
-  <div class="overflow-hidden rounded-2xl border border-default bg-elevated/30">
+  <div
+    v-if="part"
+    class="min-w-0 space-y-2"
+  >
+    <UChatAttachment
+      size="sm"
+      :as="!isAudio && previewUrl ? 'button' : 'div'"
+      :name="part.attachment.name"
+      :type="part.attachment.mediaType"
+      :url="previewUrl ?? undefined"
+      :description="part.attachment.fileId ? 'Preview unavailable' : undefined"
+      :icon="isAudio ? 'i-lucide-audio-lines' : 'i-lucide-image'"
+      :class="{ 'cursor-zoom-in': !isAudio && previewUrl }"
+      @click="previewOpen = true"
+    />
     <audio
       v-if="isAudio && previewUrl"
       :src="previewUrl"
+      :aria-label="part.attachment.name"
       controls
       preload="metadata"
-      class="w-full px-3 pt-3"
+      class="max-w-full"
     />
-    <img
+    <UModal
       v-else-if="previewUrl"
-      :src="previewUrl"
-      :alt="part?.attachment.name"
-      class="max-h-80 w-full object-cover"
-      loading="lazy"
+      v-model:open="previewOpen"
+      :title="part.attachment.name"
+      :ui="{ content: 'max-w-4xl', title: 'break-all' }"
     >
-    <div class="flex items-center gap-3 px-3 py-2 text-sm text-toned">
-      <UIcon
-        :name="isAudio ? 'i-lucide-audio-lines' : 'i-lucide-image'"
-        class="size-4 text-primary"
-      />
-      <span class="truncate">{{ part?.attachment.name }}</span>
-    </div>
+      <template #body>
+        <img
+          :src="previewUrl"
+          :alt="part.attachment.name"
+          class="mx-auto max-h-[75dvh] object-contain"
+        >
+      </template>
+    </UModal>
   </div>
 </template>

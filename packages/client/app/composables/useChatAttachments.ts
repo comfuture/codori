@@ -1,4 +1,4 @@
-import { ref, toValue, type MaybeRefOrGetter } from 'vue'
+import { computed, ref, toValue, type MaybeRefOrGetter } from 'vue'
 import { useRuntimeConfig } from '#imports'
 import { $fetch } from 'ofetch'
 import {
@@ -12,7 +12,6 @@ export type DraftAttachment = {
   id: string
   file: File
   name: string
-  size: number
   mediaType: string
   previewUrl: string
 }
@@ -25,11 +24,8 @@ const createAttachmentId = () =>
 export const useChatAttachments = (workspace: MaybeRefOrGetter<string | WorkspaceAttachmentScope>) => {
   const runtimeConfig = useRuntimeConfig()
   const attachments = ref<DraftAttachment[]>([])
-  const isDragging = ref(false)
   const isUploading = ref(false)
   const error = ref<string | null>(null)
-  const fileInput = ref<HTMLInputElement | null>(null)
-  const dragDepth = ref(0)
 
   const revokePreviewUrl = (attachment: Pick<DraftAttachment, 'previewUrl'>) => {
     if (import.meta.client) {
@@ -56,7 +52,6 @@ export const useChatAttachments = (workspace: MaybeRefOrGetter<string | Workspac
         id: createAttachmentId(),
         file,
         name: file.name,
-        size: file.size,
         mediaType: file.type || 'application/octet-stream',
         previewUrl: URL.createObjectURL(file)
       }))
@@ -95,63 +90,12 @@ export const useChatAttachments = (workspace: MaybeRefOrGetter<string | Workspac
     }
   }
 
-  const openFilePicker = () => {
-    fileInput.value?.click()
-  }
-
-  const onFileInputChange = (event: Event) => {
-    const target = event.target as HTMLInputElement | null
-    addFiles(target?.files ?? null)
-    if (target) {
-      target.value = ''
-    }
-  }
-
-  const onPaste = (event: ClipboardEvent) => {
-    const files = Array.from(event.clipboardData?.items ?? [])
-      .filter(item => item.kind === 'file')
-      .map(item => item.getAsFile())
-      .filter((file): file is File => Boolean(file))
-
-    if (!files.length) {
-      return
-    }
-
-    event.preventDefault()
-    addFiles(files)
-  }
-
-  const onDragEnter = (event: DragEvent) => {
-    if (!event.dataTransfer?.types.includes('Files')) {
-      return
-    }
-
-    event.preventDefault()
-    dragDepth.value += 1
-    isDragging.value = true
-  }
-
-  const onDragOver = (event: DragEvent) => {
-    if (!event.dataTransfer?.types.includes('Files')) {
-      return
-    }
-
-    event.preventDefault()
-  }
-
-  const onDragLeave = () => {
-    dragDepth.value = Math.max(0, dragDepth.value - 1)
-    if (dragDepth.value === 0) {
-      isDragging.value = false
-    }
-  }
-
-  const onDrop = (event: DragEvent) => {
-    event.preventDefault()
-    addFiles(event.dataTransfer?.files ?? null)
-    dragDepth.value = 0
-    isDragging.value = false
-  }
+  // ChatPrompt appends selected, pasted and dropped files. The custom files slot
+  // removes by draft ID so existing previews survive validation and retries.
+  const promptFiles = computed({
+    get: () => attachments.value.map(attachment => attachment.file),
+    set: (files: File[] | undefined) => addFiles(files?.slice(attachments.value.length))
+  })
 
   const uploadAttachments = async (
     threadId: string,
@@ -193,22 +137,13 @@ export const useChatAttachments = (workspace: MaybeRefOrGetter<string | Workspac
 
   return {
     attachments,
-    isDragging,
+    promptFiles,
     isUploading,
     error,
-    fileInput,
-    addFiles,
     removeAttachment,
     replaceAttachments,
     clearAttachments,
     discardSnapshot,
-    openFilePicker,
-    onFileInputChange,
-    onPaste,
-    onDragEnter,
-    onDragLeave,
-    onDragOver,
-    onDrop,
     uploadAttachments
   }
 }
