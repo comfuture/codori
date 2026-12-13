@@ -599,6 +599,47 @@ describe('project sidebar inline threads', () => {
     platformSpy.mockRestore()
   })
 
+  it('uses the displayed revision and keeps newer receipts when an update resolves late', async () => {
+    const update = createDeferred<unknown>()
+    mockRpcRequest.mockResolvedValueOnce({
+      ...makeThreadListResponse(2),
+      readStates: { 'thread-1': { firstUnread: { type: 'threadStart' }, revision: 'a' } }
+    }).mockReturnValueOnce(update.promise)
+
+    const wrapper = mountSidebar({ collapsed: false })
+    await waitForSidebar()
+    expect(wrapper.findAll('[aria-label^="Mark as"]')).toHaveLength(1)
+    await wrapper.get('[aria-label="Mark as read"]').trigger('click')
+    expect(mockRpcRequest).toHaveBeenCalledWith('thread/readState/update', {
+      threadId: 'thread-1', operation: { type: 'read' }, expectedRevision: 'a'
+    })
+    emitRpcNotification({
+      method: 'thread/readState/changed',
+      params: { threadId: 'thread-1', readState: { revision: 'c', firstUnread: { type: 'turn', turnId: 'new' } } }
+    })
+    update.resolve({ readState: { firstUnread: null, revision: 'b' } })
+    await waitForSidebar()
+    expect(wrapper.find('[aria-label="Mark as read"]').exists()).toBe(true)
+
+    emitRpcNotification({
+      method: 'thread/readState/changed',
+      params: { threadId: 'thread-1', readState: { revision: 'd', firstUnread: null } }
+    })
+    await waitForSidebar()
+    mockRpcRequest.mockRejectedValueOnce(new Error('Conflict')).mockResolvedValueOnce({
+      ...makeThreadReadResponse({ id: 'thread-1' }),
+      readState: { revision: 'e', firstUnread: { type: 'threadStart' } }
+    })
+    await wrapper.get('[aria-label="Mark as unread"]').trigger('click')
+    await waitForSidebar()
+    expect(mockRpcRequest).toHaveBeenCalledWith('thread/readState/update', {
+      threadId: 'thread-1', operation: { type: 'unread' }, expectedRevision: 'd'
+    })
+    expect(mockRpcRequest.mock.calls.filter(([method]) => method === 'thread/readState/update')).toHaveLength(2)
+    expect(wrapper.find('[aria-label="Mark as read"]').exists()).toBe(true)
+    expect(wrapper.get('[role="alert"]').text()).toContain('Could not update read status')
+  })
+
   it('renders selected project threads inline without project status dots', async () => {
     mockProjects.value = mockProjects.value.map(project => project.projectId === 'codori'
       ? { ...project, projectName: 'Codori Console' }
