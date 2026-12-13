@@ -80,6 +80,18 @@ describe('Codex RPC payload parsing', () => {
     ])
   })
 
+  it('preserves both code and structured receipt conflict data for callers', async () => {
+    const client = new CodexRpcClient('ws://example.test') as unknown as {
+      pending: Map<number, { reject: (error: Error) => void }>
+      handleMessage: (raw: string) => Promise<void>
+    }
+    const reject = vi.fn()
+    client.pending.set(9, { reject })
+    const data = { reason: 'readStateConflict', currentReadState: { firstUnread: null, revision: 'b' } }
+    await client.handleMessage(JSON.stringify({ id: 9, error: { code: -32600, message: 'Conflict', data } }))
+    expect(reject).toHaveBeenCalledWith(expect.objectContaining({ code: -32600, message: 'Conflict', data }))
+  })
+
   it('rejects a connection closed before initialization', async () => {
     class ConnectingWebSocket extends EventTarget {
       static readonly CONNECTING = 0
