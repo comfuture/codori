@@ -15,7 +15,7 @@ vi.mock('../app/composables/useRpc', () => ({
   })
 }))
 
-vi.mock('@comark/vue/plugins/highlight', () => ({
+vi.mock('@comark/plugin-shiki', () => ({
   default: () => ({ name: 'highlight' })
 }))
 
