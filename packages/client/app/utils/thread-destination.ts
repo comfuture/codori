@@ -47,6 +47,12 @@ export const supportsNewThreads = (agent?: string) => {
     || (Number(version[2]) === 177 && Number(version[3]) >= 4)))
 }
 
+const isFreshPlanThread = (thread: Thread) =>
+  thread.ephemeral === false && thread.forkedFromId === null
+  && !thread.attachedToThreadId && !thread.parentThreadId
+  && thread.status.type === 'idle' && thread.canAcceptDirectInput === true
+  && !thread.preview && thread.turns.length === 0
+
 export const createThreadDestination = (options: DestinationOptions) => {
   const busy = ref(false)
 
@@ -87,7 +93,19 @@ export const createThreadDestination = (options: DestinationOptions) => {
 
       const route = projectId ? toProjectThreadRoute(projectId, threadId) : toChatRoute(workspace.id)
       const verifyAndLink = async () => {
-        const { thread } = await client.request<ThreadReadResponse>('thread/read', { threadId, includeTurns: false })
+        const { thread: read } = await client.request<ThreadReadResponse>('thread/read', { threadId, includeTurns: false })
+        // Codex 0.177.4 can omit the project assignment on a metadata read
+        // before the first turn. Only trust the verified start of this plan.
+        const freshPlan = request.kind === 'plan' && projectId !== null
+        if (freshPlan && (result.thread.projectId !== projectId
+          || !areThreadWorkspacePathsEqual(result.thread.cwd, cwd)
+          || !areThreadWorkspacePathsEqual(result.cwd, cwd))) {
+          throw new Error('Could not verify the new thread’s workspace.')
+        }
+        const thread = freshPlan && read.projectId === null
+          && isFreshPlanThread(result.thread) && isFreshPlanThread(read)
+          ? { ...read, projectId }
+          : read
         const expectedFork = request.kind === 'branch' ? sourceId : null
         if (thread.forkedFromId !== expectedFork || thread.id !== threadId || thread.ephemeral || thread.attachedToThreadId || thread.parentThreadId
           || thread.projectId !== projectId || !areThreadWorkspacePathsEqual(thread.cwd, result.cwd)
