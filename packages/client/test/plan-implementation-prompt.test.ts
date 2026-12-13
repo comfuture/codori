@@ -81,7 +81,7 @@ describe('approved plan handoff', () => {
     const run = () => destination.run({
       kind: 'plan', source: { kind: 'project', id: 'qa' }, sourceId: 'parent', cwd: '/project',
       current: () => current,
-      create: target => startImplementationThread(target, 'chosen', null),
+      create: startImplementationThread,
       afterCreate: (target, response) => submitApprovedPlan(target, response, markdown)
     })
     await Promise.all([run(), run()])
@@ -94,6 +94,8 @@ describe('approved plan handoff', () => {
       'config/read', 'thread/start', 'thread/read', 'thread/prepareApprovedPlan', 'turn/start'
     ])
     expect(calls[1]![1]).toMatchObject({ cwd: '/project', projectId: 'qa', ephemeral: false })
+    expect(calls[1]![1]).not.toHaveProperty('model')
+    expect(calls[1]![1]).not.toHaveProperty('serviceTier')
     expect(calls[3]![1]).toEqual({ threadId: 'child', markdown })
     expect(calls[4]![1]).toEqual({
       threadId: 'child', input: [{ type: 'text', text: prompt, text_elements: [] }],
