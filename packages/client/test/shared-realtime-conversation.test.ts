@@ -1,4 +1,4 @@
-import { effectScope, nextTick, type ComputedRef, type Ref } from 'vue'
+import { effectScope, nextTick, ref, type ComputedRef, type Ref } from 'vue'
 import { describe, expect, it, vi } from 'vitest'
 import type {
   RealtimeActivity,
@@ -16,7 +16,8 @@ import {
   useActiveRealtimeConversation,
   useSharedRealtimeConversation
 } from '../app/composables/useSharedRealtimeConversation'
-import type { CodexRpcClient } from '../shared/codex-rpc'
+import { useVoiceHistory } from '../app/composables/useVoiceHistory'
+import type { CodexRpcClient, CodexRpcConnectionState, CodexRpcNotification } from '../shared/codex-rpc'
 
 type MockController = {
   capability: Ref<RealtimeCapability>
@@ -327,5 +328,45 @@ describe('shared realtime conversation lifecycle', () => {
 
     await conversation.stop()
     await nextTick()
+  })
+})
+
+describe('saved captions and shared voice ownership', () => {
+  it('recovers the interrupted session without taking ownership or replaying speech', async () => {
+    let notify!: (notification: CodexRpcNotification) => void
+    let connection!: (state: CodexRpcConnectionState) => void
+    const request = vi.fn(async () => ({
+      coverage: 'ready', snapshotEnd: 8, projectedThroughItemIndex: 8,
+      data: [
+        { position: 6, item: { type: 'turnInputAccepted', realtimeSessionId: 'call', input: 'Do work' } },
+        { position: 7, item: { type: 'transcriptSegment', id: 'id', realtimeSessionId: 'call', role: 'assistant', text: 'Done' } }
+      ]
+    }))
+    const rpc = {
+      request,
+      subscribe: (listener: typeof notify) => { notify = listener; return () => {} },
+      subscribeConnectionState: (listener: typeof connection) => { connection = listener; return () => {} }
+    } as unknown as CodexRpcClient
+    const scope = effectScope()
+    const conversation = useSharedRealtimeConversation('chat:saved', () => rpc)
+    const controller = mockControllers.at(-1)!
+    const panel = scope.run(() => useVoiceHistory(
+      ref({ kind: 'chat' as const, id: 'saved' }), ref('thread'), () => rpc
+    ))!
+    notify({ method: 'thread/realtime/started', params: { threadId: 'thread', realtimeSessionId: 'call', version: 'v2' } })
+    connection('disconnected')
+    connection('connected')
+    await nextTick()
+    expect(request).toHaveBeenCalledExactlyOnceWith('thread/realtime/list', {
+      threadId: 'thread', sessionId: 'call', order: 'position', limit: 100
+    })
+    expect(panel.history.value?.captions.map(c => c.text)).toEqual(['Done'])
+    expect(panel.open.value).toBe(false)
+    expect(conversation.transcripts.value).toEqual([])
+    expect(conversation.ownsActiveSession.value).toBe(false)
+    expect(controller.connect).not.toHaveBeenCalled()
+    expect(controller.setMicrophoneEnabled).not.toHaveBeenCalled()
+    expect(controller.recoverTransportFailure).not.toHaveBeenCalled()
+    scope.stop()
   })
 })

@@ -21,6 +21,8 @@ import PendingUserRequestDrawer from './PendingUserRequestDrawer.vue'
 import ThreadQueuePanel from './ThreadQueuePanel.vue'
 import UsageStatusModal from './UsageStatusModal.vue'
 import ComposerSubmitControls from './ComposerSubmitControls.vue'
+import VoiceHistoryPanel from './VoiceHistoryPanel.vue'
+import { useVoiceHistory } from '../composables/useVoiceHistory'
 import VoiceComposerControls from './VoiceComposerControls.vue'
 import WorkspaceBranchControl from './WorkspaceBranchControl.vue'
 import WorkspaceTerminalSurface from './WorkspaceTerminalSurface.vue'
@@ -405,6 +407,20 @@ const realtimeVoice = useSharedRealtimeConversation(
   workspaceSessionKey,
   getRuntimeClient
 )
+const voiceHistory = useVoiceHistory(
+  workspaceScope,
+  computed(() => workspaceKind === 'project' && activeThreadId.value !== routeThreadId.value
+    ? null : activeThreadId.value),
+  getRuntimeClient
+)
+const { open: voiceHistoryOpen, history: savedVoiceHistory, reader: voiceHistoryReader } = voiceHistory
+useThreadAction(workspaceScope, {
+  id: 'voice-history',
+  label: 'Voice history',
+  icon: 'i-lucide-history',
+  visible: () => Boolean(voiceHistoryReader.value),
+  onSelect: voiceHistory.show
+})
 const realtimeVoicePreference = useRealtimeVoicePreference()
 const realtimeVoicePromptPreference = useRealtimeVoicePromptPreference()
 const {
@@ -6307,6 +6323,15 @@ watch(
       :cwd="selectedProject.projectPath"
     />
   </section>
+
+  <VoiceHistoryPanel
+    v-if="savedVoiceHistory && voiceHistoryReader"
+    v-model:open="voiceHistoryOpen"
+    :history="savedVoiceHistory"
+    @select="voiceHistoryReader.select($event)"
+    @browse="void voiceHistoryReader.browseSessions()"
+    @load="void voiceHistoryReader.load()"
+  />
 
   <PendingUserRequestDrawer
     :request="pendingRequest"

@@ -1,4 +1,7 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
+import { effectScope, ref } from 'vue'
+import { useVoiceHistory } from '../app/composables/useVoiceHistory'
+import type { CodexRpcClient } from '../shared/codex-rpc'
 import {
   resolveRealtimeVoiceHandoffAction,
   shouldDisposeRealtimeVoiceOnPageHide,
@@ -84,5 +87,34 @@ describe('realtime voice route handoff', () => {
       activeThreadId: 'thread-voice',
       capabilityStatus: 'failed'
     })).toBe('clear')
+  })
+})
+
+describe('saved captions during route handoff', () => {
+  it('discards late reads on thread changes and never starts voice on a draft', async () => {
+    const thread = ref<string | null>(null)
+    const scope = effectScope()
+    const release = vi.fn()
+    let resolve!: (value: unknown) => void
+    const request = vi.fn(() => new Promise(done => { resolve = done }))
+    const client = { request, subscribe: () => release, subscribeConnectionState: () => release }
+    const panel = scope.run(() => useVoiceHistory(
+      ref({ kind: 'project' as const, id: 'demo' }), thread, () => client as unknown as CodexRpcClient
+    ))!
+    panel.show()
+    expect(request).not.toHaveBeenCalled()
+    thread.value = 'one'
+    panel.show()
+    expect(request).toHaveBeenCalledExactlyOnceWith('thread/realtime/list', {
+      threadId: 'one', order: 'position', limit: 100
+    })
+    thread.value = 'two'
+    expect(panel.open.value).toBe(false)
+    expect(release).toHaveBeenCalledTimes(2)
+    resolve({ coverage: 'unsupported' })
+    await Promise.resolve()
+    expect(panel.history.value).toMatchObject({ status: 'idle', captions: [] })
+    scope.stop()
+    expect(release).toHaveBeenCalledTimes(4)
   })
 })
