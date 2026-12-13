@@ -1,12 +1,15 @@
 <script setup lang="ts">
 import type { NavigationMenuItem } from '@nuxt/ui'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import ThreadSectionsModal from './ThreadSectionsModal.vue'
+import { inSectionOrder, listSectionMembers, useThreadSections } from '../composables/useThreadSections'
 import { useChats } from '../composables/useChats'
 import { useCodoriRoute } from '../composables/useCodoriRoute'
 import { useCodoriRouter } from '../composables/useCodoriRouter'
 import { useProjects } from '../composables/useProjects'
 import { useRpc } from '../composables/useRpc'
 import {
+  createThreadSummaries,
   resolveProjectThreadSummaryKey,
   resolveThreadSummaryTitle,
   useThreadSummaries,
@@ -162,15 +165,20 @@ const {
   deleteChat
 } = useChats()
 
+const sections = useThreadSections(() => void fetchInlineThreads())
+let memberSummaries = createThreadSummaries()
 const inlineThreadSummariesForProject = (projectId: string | null) =>
-  useThreadSummaries(resolveProjectThreadSummaryKey(projectId))
+  sections.selected === undefined
+    ? useThreadSummaries(resolveProjectThreadSummaryKey(projectId))
+    : memberSummaries
 
 const inlineThreads = computed<ThreadSummary[]>(() => {
   if (!inlineThreadsProjectId.value) {
     return []
   }
 
-  return inlineThreadSummariesForProject(inlineThreadsProjectId.value).threads.value
+  const threads = inlineThreadSummariesForProject(inlineThreadsProjectId.value).threads.value
+  return sections.selected === undefined ? threads : inSectionOrder(threads, sections.ids)
 })
 
 const threadStatusLabel = (thread: ThreadSummary) => {
@@ -248,7 +256,9 @@ const navigationMetaClass = (item: NavigationMenuItem) =>
 const navigationInlineTitleClass = (item: NavigationMenuItem) =>
   isActiveNavigationItem(item) ? 'font-semibold text-highlighted' : 'font-medium text-highlighted'
 
-const releaseInlineThreadSubscriptions = () => {
+const releaseInlineThreadSubscriptions = (nextClient?: CodexRpcClient) => {
+  sections.reset(nextClient)
+  memberSummaries = createThreadSummaries()
   inlineThreadSubscriptionSequence += 1
   inlineThreadSubscriptionKey = null
   releaseInlineThreadNotificationSubscription?.()
@@ -309,6 +319,9 @@ const hydrateInlineThread = (
         return
       }
 
+      if (response.thread.section !== undefined) {
+        sections.memberships.set(threadId, response.thread.section?.id ?? null)
+      }
       liveInlineThreadIds.add(threadId)
       summaries.receipts.hydrate(threadId, response.readState, started)
       summaries.syncThreadSummary(response.thread, {
@@ -345,6 +358,18 @@ const applyInlineThreadNotification = (
     summaries.receipts.hydrate(threadId, readState)
     return
   }
+  if (notification.method === 'thread/section/changed') {
+    const { threadId, sectionId } = notification.params
+    if (sections.memberships.has(threadId)) sections.memberships.set(threadId, sectionId)
+    // The destination may be unchanged when the server reorders a member.
+    if (sections.selected !== undefined && !sections.saving) void fetchInlineThreads()
+    return
+  }
+  if (sections.selected !== undefined && (
+    notification.method === 'thread/project/updated'
+    || notification.method === 'thread/unarchived'
+    || notification.method === 'thread/started'
+  )) void fetchInlineThreads()
   const hints = extractThreadDiscoveryHints(notification)
   const lifecycleThreadId = notificationThreadId(notification)
 
@@ -352,6 +377,7 @@ const applyInlineThreadNotification = (
     const params = notification.params as { threadId?: unknown, projectId?: unknown }
     if (typeof params.threadId === 'string') {
       if (params.projectId !== projectId) {
+        sections.memberships.delete(params.threadId)
         suppressedInlineThreadIds.add(params.threadId)
         liveInlineThreadIds.delete(params.threadId)
         inlineThreadActiveTurnIds.delete(params.threadId)
@@ -368,6 +394,7 @@ const applyInlineThreadNotification = (
     lifecycleThreadId
     && (notification.method === 'thread/archived' || notification.method === 'thread/deleted')
   ) {
+    sections.memberships.delete(lifecycleThreadId)
     suppressedInlineThreadIds.add(lifecycleThreadId)
     liveInlineThreadIds.delete(lifecycleThreadId)
     inlineThreadActiveTurnIds.delete(lifecycleThreadId)
@@ -386,6 +413,7 @@ const applyInlineThreadNotification = (
       return
     }
     if (thread.projectId === projectId && typeof thread.updatedAt === 'number') {
+      if (thread.section !== undefined) sections.memberships.set(thread.id, thread.section?.id ?? null)
       liveInlineThreadIds.add(thread.id)
       const statusRevision = summaries.getStatusRevision()
       if (thread.status !== undefined) {
@@ -508,7 +536,7 @@ const ensureInlineThreadSubscription = (
     return
   }
 
-  releaseInlineThreadSubscriptions()
+  releaseInlineThreadSubscriptions(client)
   inlineThreadSubscriptionKey = projectId
   const subscriptionSequence = inlineThreadSubscriptionSequence
   releaseInlineThreadNotificationSubscription = client.subscribe((notification) => {
@@ -535,6 +563,7 @@ const ensureInlineThreadSubscription = (
       }
       if (state === 'connected' && reconnectPending) {
         reconnectPending = false
+        void sections.refresh()
         void fetchInlineThreads()
       }
     })
@@ -542,6 +571,11 @@ const ensureInlineThreadSubscription = (
 }
 
 const recoverProjectDiscovery = () => {
+  // Section renames and deletions have no dedicated notification.
+  if (!sections.saving) {
+    void sections.refresh()
+    if (sections.selected !== undefined) void fetchInlineThreads()
+  }
   if (!loaded.value || discoveryStatus.value === 'error') {
     void refreshProjects()
   }
@@ -577,7 +611,7 @@ const resetInlineThreads = () => {
 }
 
 onBeforeUnmount(() => {
-  releaseInlineThreadSubscriptions()
+  resetInlineThreads()
   cancelProjectDiscovery()
   window.removeEventListener('online', recoverProjectDiscovery)
   window.removeEventListener('focus', recoverProjectDiscovery)
@@ -613,6 +647,9 @@ const fetchInlineThreads = async (cursor: string | null = null) => {
     return
   }
 
+  if (inlineThreadSubscriptionKey && inlineThreadSubscriptionKey !== projectId) {
+    releaseInlineThreadSubscriptions()
+  }
   const sequence = ++inlineThreadFetchSequence
   if (!cursor) {
     inlineThreadsProjectId.value = projectId
@@ -673,11 +710,18 @@ const fetchInlineThreads = async (cursor: string | null = null) => {
               cwd: projectRoots.length === 1 ? projectRoots[0] : projectRoots
             })
       } satisfies ThreadListParams)
-    let response = await listThreads(requestedSource, requestedCursor)
+    const sectionId = sections.selected
+    let response = sectionId === undefined
+      ? await listThreads(requestedSource, requestedCursor)
+      : await listSectionMembers(client, {
+          projectId, sectionId, limit: INLINE_THREAD_PAGE_SIZE, sourceKinds: INLINE_THREAD_SOURCE_KINDS,
+          ...(cursor ? { cursor } : {})
+        }, cursor ? 1 : sections.pages, () => sequence === inlineThreadFetchSequence)
     let responseSource = requestedSource
 
     if (
-      !cursor
+      sectionId === undefined
+      && !cursor
       && responseSource === 'project'
       && response.data.length === 0
       && response.nextCursor === null
@@ -693,14 +737,26 @@ const fetchInlineThreads = async (cursor: string | null = null) => {
 
     inlineThreadsPageSource.value = responseSource
     inlineThreadsNextCursor.value = response.nextCursor
-      ?? (responseSource === 'project' && projectRoots.length > 0
+      ?? (sectionId === undefined && responseSource === 'project' && projectRoots.length > 0
         ? INLINE_LEGACY_THREAD_CURSOR
         : null)
 
-    for (const thread of response.data) {
+    const rows = response.data.filter(thread =>
+      !suppressedInlineThreadIds.has(thread.id) && (thread.projectId == null || thread.projectId === projectId)
+    )
+    if (sectionId !== undefined) {
+      const previous = cursor ? sections.ids : []
+      sections.ids = [...new Set([...previous, ...rows.map(thread => thread.id)])]
+      if (cursor) sections.pages++
+    }
+    if (!cursor) sections.memberships.clear()
+    for (const thread of rows) {
+      if (thread.projectId === projectId && thread.section !== undefined) {
+        sections.memberships.set(thread.id, thread.section?.id ?? null)
+      }
       projectReceipts.hydrate(thread.id, response.readStates?.[thread.id], started)
     }
-    const nextThreads = response.data.map(thread => ({
+    const nextThreads = rows.map(thread => ({
       id: thread.id,
       title: resolveThreadSummaryTitle(thread),
       updatedAt: thread.updatedAt,
@@ -845,6 +901,16 @@ const projectItems = computed<ProjectSidebarNavigationItem[][]>(() => [
 
     if (inlineThreadsProjectId.value !== project.projectId) {
       return item
+    }
+
+    if (sections.selected !== undefined && !inlineThreadsLoading.value && !inlineThreadsError.value && !inlineThreads.value.length) {
+      children.push({
+        itemKind: 'thread-status',
+        label: 'No threads in this project',
+        disabled: true,
+        projectId: project.projectId,
+        message: 'No threads in this project'
+      })
     }
 
     if (inlineThreadsLoading.value && !inlineThreads.value.length) {
@@ -1096,6 +1162,15 @@ const isThreadStatusItem = (item: NavigationMenuItem): item is ProjectThreadStat
         Projects
       </div>
       <div class="flex items-center gap-1">
+        <UButton
+          v-if="!props.collapsed && sections.ready"
+          label="Sections"
+          icon="i-lucide-folders"
+          color="neutral"
+          variant="ghost"
+          size="xs"
+          @click="sections.show()"
+        />
         <UTooltip text="Add project">
           <UButton
             icon="i-lucide-folder-plus"
@@ -1234,6 +1309,20 @@ const isThreadStatusItem = (item: NavigationMenuItem): item is ProjectThreadStat
       Showing the app-server registry on {{ inventory.host.hostname }}. Codex App catalog sync, including desktop-managed SSH projects, is unavailable.
     </div>
 
+    <div
+      v-if="sections.selected !== undefined"
+      class="flex min-w-0 items-center gap-1"
+    >
+      <UButton
+        label="Recent"
+        icon="i-lucide-arrow-left"
+        color="neutral"
+        variant="ghost"
+        size="xs"
+        @click="sections.select()"
+      />
+      <span class="truncate text-xs font-medium text-highlighted">{{ sections.label }}</span>
+    </div>
     <p
       v-if="readStateError"
       role="alert"
@@ -1308,7 +1397,7 @@ const isThreadStatusItem = (item: NavigationMenuItem): item is ProjectThreadStat
           >
             <div
               class="truncate text-xs"
-              :class="asProjectThreadStatusItem(item).message === 'Loading threads...' ? 'text-muted' : 'text-error'"
+              :class="!inlineThreadsError ? 'text-muted' : 'text-error'"
             >
               {{ asProjectThreadStatusItem(item).message }}
             </div>
@@ -1345,6 +1434,17 @@ const isThreadStatusItem = (item: NavigationMenuItem): item is ProjectThreadStat
             :loading="receipts.pending.has(item.threadId)"
             @click.prevent.stop="toggleReadState(item)"
           />
+          <UButton
+            v-if="!props.collapsed && isThreadItem(item) && sections.memberships.has(item.threadId)"
+            :aria-label="`Move ${item.title} to section`"
+            title="Move to section"
+            icon="i-lucide-folder-input"
+            color="neutral"
+            variant="ghost"
+            size="xs"
+            square
+            @click.prevent.stop="sections.show({ id: item.threadId, title: item.title })"
+          />
           <span
             v-if="!props.collapsed && isThreadItem(item) && asProjectThreadItem(item).running"
             role="status"
@@ -1358,6 +1458,12 @@ const isThreadStatusItem = (item: NavigationMenuItem): item is ProjectThreadStat
       </UNavigationMenu>
     </div>
 
+    <ThreadSectionsModal
+      v-if="sections.open"
+      :sections="sections"
+      :threads="inlineThreads"
+      @close="sections.open = false"
+    />
     <AddProjectModal v-model:open="addProjectOpen" />
   </div>
 </template>
