@@ -1,3 +1,5 @@
+import type { CodexRpcNotification } from '~~/shared/codex-rpc'
+import type { ChatMessage } from '~~/shared/codex-chat'
 import type { ThreadReadParams } from '~~/shared/generated/codex-app-server/v2/ThreadReadParams'
 import type { ThreadReadResponse } from '~~/shared/generated/codex-app-server/v2/ThreadReadResponse'
 import type { ThreadResumeParams } from '~~/shared/generated/codex-app-server/v2/ThreadResumeParams'
@@ -281,6 +283,35 @@ export const resolveHydratedActiveTurn = (input: {
   }
 
   return resumeActiveTurn
+}
+
+// During initial hydration the subscription may receive the same item start
+// and text chunks that a later items/list response already contains.
+export const pendingHistoryNotifications = (buffer: CodexRpcNotification[], messages: ChatMessage[]) => {
+  if (!buffer.length) return buffer
+  const saved = new Map(messages.map(message => [message.id, message]))
+  const chunks = new Map<string, string>()
+  for (const event of buffer) {
+    if (event.method === 'item/agentMessage/delta' || event.method === 'item/plan/delta') {
+      const { itemId, delta } = event.params
+      chunks.set(itemId, (chunks.get(itemId) ?? '') + delta)
+    }
+  }
+  const covered = new Set<string>()
+  for (const [id, text] of chunks) {
+    const message = saved.get(id)
+    const part = message?.parts[0]
+    if (message?.redacted || ((part?.type === 'text' || part?.type === 'plan') && part.text.endsWith(text))) {
+      covered.add(id)
+    }
+  }
+  return buffer.filter((event) => {
+    if (event.method === 'item/started') return !saved.has(event.params.item.id)
+    if (event.method === 'item/agentMessage/delta' || event.method === 'item/plan/delta') {
+      return !covered.has(event.params.itemId)
+    }
+    return true
+  })
 }
 
 export const hydrateThreadView = async (
