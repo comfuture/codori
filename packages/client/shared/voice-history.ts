@@ -60,7 +60,8 @@ export class VoiceHistory {
     const captions = [...this.captions.values()].sort((a, b) => a.position - b.position)
     const sessionIds = [...new Set(captions.map(caption => caption.sessionId))]
     if (this.sessionId && !sessionIds.includes(this.sessionId)) sessionIds.push(this.sessionId)
-    const selected = this.selected ?? sessionIds.at(-1) ?? null
+    const selected = this.selected && sessionIds.includes(this.selected)
+      ? this.selected : sessionIds.at(-1) ?? null
     return {
       status: this.status,
       sessionIds,
@@ -72,15 +73,25 @@ export class VoiceHistory {
   }
 
   private publish(status: VoiceHistorySnapshot['status']) {
+    if (status === 'unsupported') {
+      this.resetPaging()
+      this.captions.clear()
+      this.sessionId = null
+      this.selected = null
+    }
     this.status = status
     this.changed(this.snapshot())
   }
 
   private resetPaging() {
     this.revision++
+    this.finishWindow(null)
+  }
+
+  private finishWindow(afterPosition = this.afterPosition) {
     this.page = null
     this.cursors.clear()
-    this.afterPosition = null
+    this.afterPosition = afterPosition
   }
 
   started(sessionId: string | null) {
@@ -108,6 +119,7 @@ export class VoiceHistory {
   }
 
   browseSessions() {
+    if (this.status === 'loading') return
     this.resetPaging()
     this.sessionId = null
     return this.load()
@@ -136,7 +148,9 @@ export class VoiceHistory {
           return
         }
         if (this.page && snapshotEnd !== this.page.snapshotEnd) {
-          throw new Error('Voice history snapshot changed.')
+          this.finishWindow()
+          this.publish(coverage === 'pending' ? 'pending' : 'error')
+          return
         }
         const coveredEnd = Math.min(snapshotEnd, projectedThroughItemIndex)
         for (const { item, position } of response.data) {
@@ -156,12 +170,14 @@ export class VoiceHistory {
           return
         }
         if (!nextCursor) {
-          this.page = null
-          this.cursors.clear()
-          this.afterPosition = coveredEnd > 0 ? coveredEnd - 1 : null
+          this.finishWindow(coveredEnd > 0 ? coveredEnd - 1 : null)
           break
         }
-        if (this.cursors.has(nextCursor)) throw new Error('Repeated voice history cursor.')
+        if (this.cursors.has(nextCursor)) {
+          this.finishWindow()
+          this.publish('error')
+          return
+        }
         this.cursors.add(nextCursor)
         this.page = { cursor: nextCursor, snapshotEnd }
       }
