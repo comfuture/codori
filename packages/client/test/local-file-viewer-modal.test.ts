@@ -4,6 +4,7 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { defineComponent, h, nextTick } from 'vue'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import ThreadResources from '../app/components/ThreadResources.vue'
 import LocalFileViewerModal from '../app/components/LocalFileViewerModal.vue'
 import { useLocalFileViewer } from '../app/composables/useLocalFileViewer'
 
@@ -123,6 +124,36 @@ describe('LocalFileViewerModal', () => {
       return 1
     })
     Element.prototype.scrollIntoView = vi.fn()
+  })
+
+  it('opens only selected resource paths via workspace RPC and keeps the turn usable on missing files', async () => {
+    const request = vi.fn().mockResolvedValue({
+      data: [{
+        turnId: 'turn', sourceItemId: null, firstSeenOrdinal: 1, record: { type: 'attachment', path: 'missing.png' }
+      }], nextCursor: null, unavailableTurnIds: []
+    })
+    const revealSource = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true)
+    const wrapper = mount(ThreadResources, {
+      props: { threadId: 'thread', workspace: { kind: 'chat', id: 'demo' }, messages: [], client: { request }, revealSource },
+      global: { stubs: {
+        UButton: { props: ['label'], template: '<button>{{ label }}</button>' },
+        UIcon: true, UAlert: AlertStub
+      } }
+    })
+    await flushPromises()
+    expect(rpcRequestMock).not.toHaveBeenCalled()
+    rpcRequestMock.mockRejectedValue(new Error('Local file not found.'))
+    const click = (label: string) => wrapper.findAll('button').find(button => button.text() === label)!.trigger('click')
+    await click('missing.png')
+    await flushPromises()
+    expect(rpcRequestMock).toHaveBeenCalledWith('codori/localFile/read', { path: 'missing.png' })
+    expect(wrapper.get('.alert-stub').text()).toBe('Local file not found.')
+    await click('Back')
+    await click('Go to source')
+    expect(revealSource).toHaveBeenCalledWith({ turnId: 'turn', itemId: null })
+    expect(wrapper.text()).toContain('Source unavailable.')
+    await click('Go to source')
+    expect(wrapper.emitted('close')).toHaveLength(1)
   })
 
   it('keeps text previews in the highlighted source viewer with target-line metadata', async () => {

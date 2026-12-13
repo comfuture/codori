@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { mount } from '@vue/test-utils'
-import { effectScope, ref } from 'vue'
+import { ref } from 'vue'
 import { describe, expect, it, vi } from 'vitest'
 import ThreadLibraryDrawer from '../app/components/ThreadLibraryDrawer.vue'
 import { useThreadLibrary, type ThreadMemory } from '../app/composables/useThreadLibrary'
@@ -10,9 +10,14 @@ const setup = () => {
   const threadId = ref<string | null>('a')
   const workspace = ref<RpcWorkspace>({ kind: 'chat', id: 'demo' })
   const client = { request: vi.fn(), isConnected: vi.fn(() => true) }
-  const scope = effectScope()
-  const library = scope.run(() => useThreadLibrary(workspace, threadId, () => client))!
-  return { ...library, scope, threadId, workspace, client }
+  let library!: ReturnType<typeof useThreadLibrary>
+  const wrapper = mount({
+    setup() {
+      library = useThreadLibrary(workspace, threadId, () => client)
+      return () => null
+    }
+  })
+  return { ...library, wrapper, threadId, workspace, client }
 }
 
 describe('thread memory', () => {
@@ -41,14 +46,26 @@ describe('thread memory', () => {
     expect(client.request.mock.calls).toEqual(Array(3).fill(['thread/memory/read', { threadId: 'b' }]))
   })
 
+  it('does not request or retain memory while browsing resources', async () => {
+    const { panel, client, openResources, readMemory, memory } = setup()
+    openResources()
+    expect(panel.value).toBe('resources')
+    expect(client.request).not.toHaveBeenCalled()
+    client.request.mockResolvedValue({ summary: 'stale' })
+    const pending = readMemory()
+    openResources()
+    await pending
+    expect(memory.value).toEqual({ status: 'empty' })
+  })
+
   it.each(['thread', 'workspace', 'close', 'dispose'])('drops stale reads on %s', async (change) => {
-    const { threadId, workspace, scope, client, readMemory, memory, panel, close } = setup()
+    const { threadId, workspace, wrapper, client, readMemory, memory, panel, close } = setup()
     client.request.mockResolvedValue({ summary: 'stale' })
     const pending = readMemory()
     if (change === 'thread') threadId.value = 'b'
     if (change === 'workspace') workspace.value = { kind: 'project', id: 'demo' }
     if (change === 'close') close()
-    if (change === 'dispose') scope.stop()
+    if (change === 'dispose') wrapper.unmount()
     await pending
     expect(panel.value).toBeNull()
     expect(memory.value).toEqual({ status: 'empty' })

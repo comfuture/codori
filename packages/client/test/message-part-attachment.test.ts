@@ -3,6 +3,7 @@
 import { mount } from '@vue/test-utils'
 import { describe, expect, it } from 'vitest'
 import MessagePartAttachment from '../app/components/message-part/Attachment.vue'
+import { inlineResources } from '../shared/thread-resources'
 import type { ChatPart } from '../shared/codex-chat'
 
 const renderAttachment = (attachment: Extract<ChatPart, { type: 'attachment' }>['attachment']) =>
@@ -20,6 +21,17 @@ const renderAttachment = (attachment: Extract<ChatPart, { type: 'attachment' }>[
   })
 
 describe('MessagePartAttachment', () => {
+  it('keeps opaque and inline payloads out of the resource list without changing attachments', () => {
+    const parts: ChatPart[] = [
+      { type: 'attachment', attachment: { kind: 'image', name: 'image', mediaType: 'image/*', fileId: 'file-secret' } },
+      { type: 'attachment', attachment: { kind: 'audio', name: 'audio', mediaType: 'audio/*', url: 'data:audio/mpeg;base64,abc' } }
+    ]
+    const rows = inlineResources({ id: 'user', role: 'user', parts })
+    expect(rows.map(row => row.unavailable)).toEqual(['Preview unavailable', 'Preview unavailable'])
+    expect(JSON.stringify(rows)).not.toMatch(/file-secret|data:audio/)
+    expect(parts[0]).toMatchObject({ attachment: { fileId: 'file-secret' } })
+  })
+
   it('keeps native playback controls beside small audio cards', () => {
     const wrapper = renderAttachment({
       kind: 'audio', name: 'voice-note.mp3', mediaType: 'audio/mpeg', url: 'data:audio/mpeg;base64,abc123'
