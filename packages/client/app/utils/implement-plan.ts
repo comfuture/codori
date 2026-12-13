@@ -8,14 +8,13 @@ import { approvedPlanError } from '~~/shared/plan-implementation-prompt'
 import type { Destination } from './thread-destination'
 
 export const startImplementationThread = async (
-  { client, cwd, projectId, assertCurrent }: Destination,
-  model: string,
-  serviceTier: string | null
+  { client, cwd, projectId, assertCurrent }: Destination
 ) => {
   const developerInstructions = await readCodoriDeveloperInstructions(client, cwd)
   assertCurrent()
   return client.request<ThreadStartResponse>('thread/start', {
-    cwd, projectId, model: model || null, serviceTier, developerInstructions,
+    // The target may use a different default provider than the source.
+    cwd, projectId, developerInstructions,
     ephemeral: false, experimentalRawEvents: false
   } satisfies ThreadStartParams)
 }

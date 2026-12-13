@@ -4490,8 +4490,6 @@ const implementPlanInNewThread = async () => {
   const source = captureSource()
   const plan = displayedPlan.value
   if (!source || !plan || creatingThread.value || newThreadPlanError.value) return
-  const model = selectedModel.value
-  const tier = selectedServiceTier.value
   let created = false
   await destination.run({
     ...source,
@@ -4501,7 +4499,7 @@ const implementPlanInNewThread = async () => {
       && displayedPlan.value?.turnId === plan.turnId
       && displayedPlan.value.itemId === plan.itemId && displayedPlan.value.markdown === plan.markdown,
     create: async target => {
-      const result = await startImplementationThread(target, model, tier)
+      const result = await startImplementationThread(target)
       created = true
       return result
     },
