@@ -9,14 +9,6 @@ allowBuilds:
   sharp: true
   vue-demi: true
 overrides:
-  '@tailwindcss/postcss': 4.3.3
-  '@tailwindcss/vite': 4.3.3
-  'fontless>esbuild': 0.28.1
-minimumReleaseAgeExclude:
-  - '@comark/vue@0.6.2'
-  - '@iconify-json/lucide@1.2.122'
-  - '@types/node@26.2.0'
-  - comark@0.6.2
-  - eslint@10.8.1
-  - ws@8.21.3
-  - '@openai/codex@0.150.1-darwin-arm64 || 0.150.1-darwin-x64 || 0.150.1-linux-arm64 || 0.150.1-linux-x64 || 0.150.1-win32-arm64 || 0.150.1-win32-x64 || 0.150.1'
+  '@tailwindcss/postcss': 4.3.5
+  '@tailwindcss/vite': 4.3.5
+  'fontless>esbuild': 0.28.2

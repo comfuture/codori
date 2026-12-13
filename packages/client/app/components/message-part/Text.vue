@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { Markdown } from '@comark/vue'
-import highlight from '@comark/vue/plugins/highlight'
-import math, { Math as ComarkMath } from '@comark/vue/plugins/math'
-import mermaid from '@comark/vue/plugins/mermaid'
+import highlight from '@comark/plugin-shiki'
+import math from '@comark/plugin-katex'
+import { Math as ComarkMath } from '@comark/plugin-katex/vue'
+import mermaid from '@comark/plugin-beautiful-mermaid'
 import { computed, defineComponent, h } from 'vue'
 import { ChatMarkdownMermaid } from './ChatMarkdownMermaid'
 import ReviewPriorityBadge from './ReviewPriorityBadge.vue'

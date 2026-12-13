@@ -1317,13 +1317,13 @@ describe('createHttpServer', () => {
     })
     const app = await createHttpServer(manager)
     startedApps.push(app)
-    await app.listen({
+    const serverUrl = await app.listen({
       host: '127.0.0.1',
       port: 0
     })
 
-    const serverAddress = app.addresses()[0]
-    const client = new WebSocket(`ws://127.0.0.1:${serverAddress.port}/api/projects/demo/rpc`)
+    const wsUrl = serverUrl.replace(/^http/, 'ws')
+    const client = new WebSocket(`${wsUrl}/api/projects/demo/rpc`)
 
     await new Promise<void>((resolvePromise, reject) => {
       client.once('open', () => {
@@ -1391,14 +1391,14 @@ describe('createHttpServer', () => {
       invalidateRuntimeTarget
     }))
     startedApps.push(app)
-    await app.listen({
+    const serverUrl = await app.listen({
       host: '127.0.0.1',
       port: 0
     })
 
-    const serverAddress = app.addresses()[0]
+    const wsUrl = serverUrl.replace(/^http/, 'ws')
     const client = new WebSocket(
-      `ws://127.0.0.1:${serverAddress.port}/api/projects/demo/rpc`
+      `${wsUrl}/api/projects/demo/rpc`
     )
     const prettyPrintedRequest = JSON.stringify({
       id: 'pretty',
@@ -1530,10 +1530,10 @@ describe('createHttpServer', () => {
       avatarResolver
     })
     startedApps.push(app)
-    await app.listen({ host: '127.0.0.1', port: 0 })
-    const serverAddress = app.addresses()[0]
+    const serverUrl = await app.listen({ host: '127.0.0.1', port: 0 })
+    const wsUrl = serverUrl.replace(/^http/, 'ws')
     const client = new WebSocket(
-      `ws://127.0.0.1:${serverAddress.port}/api/projects/demo/rpc`
+      `${wsUrl}/api/projects/demo/rpc`
     )
     const pending = new Map<string | number, {
       resolve: (payload: Record<string, unknown>) => void
@@ -1671,9 +1671,9 @@ describe('createHttpServer', () => {
       })
     }))
     startedApps.push(app)
-    await app.listen({ host: '127.0.0.1', port: 0 })
-    const serverAddress = app.addresses()[0]
-    const client = new WebSocket(`ws://127.0.0.1:${serverAddress.port}/api/projects/demo/rpc`)
+    const serverUrl = await app.listen({ host: '127.0.0.1', port: 0 })
+    const wsUrl = serverUrl.replace(/^http/, 'ws')
+    const client = new WebSocket(`${wsUrl}/api/projects/demo/rpc`)
     const pending = new Map<string | number, (payload: Record<string, unknown>) => void>()
     client.on('message', (message: WebSocket.RawData) => {
       const payload = JSON.parse(rawDataToString(message)) as Record<string, unknown>
@@ -1801,12 +1801,12 @@ describe('createHttpServer', () => {
     })
     const app = await createHttpServer(manager)
     startedApps.push(app)
-    await app.listen({
+    const serverUrl = await app.listen({
       host: '127.0.0.1',
       port: 0
     })
 
-    const serverAddress = app.addresses()[0]
+    const wsUrl = serverUrl.replace(/^http/, 'ws')
     const sendAndRead = async (url: string, message: string) => await new Promise<string>((resolvePromise, reject) => {
       const client = new WebSocket(url)
       client.once('open', () => {
@@ -1825,11 +1825,11 @@ describe('createHttpServer', () => {
     })
 
     await expect(sendAndRead(
-      `ws://127.0.0.1:${serverAddress.port}/api/projects/demo/rpc`,
+      `${wsUrl}/api/projects/demo/rpc`,
       'project'
     )).resolves.toBe('shared:project')
     await expect(sendAndRead(
-      `ws://127.0.0.1:${serverAddress.port}/api/chats/chat-test/rpc`,
+      `${wsUrl}/api/chats/chat-test/rpc`,
       'chat'
     )).resolves.toBe('shared:chat')
     expect(starts).toEqual(['project', 'chat'])
@@ -1901,13 +1901,13 @@ describe('createHttpServer', () => {
     })
     const app = await createHttpServer(manager)
     startedApps.push(app)
-    await app.listen({
+    const serverUrl = await app.listen({
       host: '127.0.0.1',
       port: 0
     })
 
-    const serverAddress = app.addresses()[0]
-    const client = new WebSocket(`ws://127.0.0.1:${serverAddress.port}/api/projects/demo/rpc`)
+    const wsUrl = serverUrl.replace(/^http/, 'ws')
+    const client = new WebSocket(`${wsUrl}/api/projects/demo/rpc`)
 
     await new Promise<void>((resolvePromise, reject) => {
       client.once('open', () => {
@@ -1988,13 +1988,13 @@ describe('createHttpServer', () => {
     })
     const app = await createHttpServer(manager)
     startedApps.push(app)
-    await app.listen({
+    const serverUrl = await app.listen({
       host: '127.0.0.1',
       port: 0
     })
 
-    const serverAddress = app.addresses()[0]
-    const client = new WebSocket(`ws://127.0.0.1:${serverAddress.port}/api/projects/demo/rpc`)
+    const wsUrl = serverUrl.replace(/^http/, 'ws')
+    const client = new WebSocket(`${wsUrl}/api/projects/demo/rpc`)
 
     await new Promise<void>((resolvePromise, reject) => {
       client.once('open', () => {

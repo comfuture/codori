@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { Markdown } from '@comark/vue'
-import highlight from '@comark/vue/plugins/highlight'
+import highlight from '@comark/plugin-shiki'
 import { computed, nextTick, ref, watch } from 'vue'
 import { useRuntimeConfig } from '#imports'
 import { useRpc } from '../composables/useRpc'

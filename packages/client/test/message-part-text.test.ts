@@ -249,15 +249,18 @@ vi.mock('../app/components/message-part/SkillReferenceBadge.vue', () => {
   }
 })
 
-vi.mock('@comark/vue/plugins/highlight', () => {
+vi.mock('@comark/plugin-shiki', () => {
   return {
     default: () => ({ name: 'highlight' })
   }
 })
 
-vi.mock('@comark/vue/plugins/math', () => {
+vi.mock('@comark/plugin-katex', () => ({
+  default: () => ({ name: 'math' })
+}))
+
+vi.mock('@comark/plugin-katex/vue', () => {
   return {
-    default: () => ({ name: 'math' }),
     Math: defineComponent({
       name: 'MockComarkMath',
       props: {
@@ -284,7 +287,7 @@ vi.mock('@comark/vue/plugins/math', () => {
   }
 })
 
-vi.mock('@comark/vue/plugins/mermaid', () => {
+vi.mock('@comark/plugin-beautiful-mermaid', () => {
   return {
     default: () => ({ name: 'mermaid' })
   }

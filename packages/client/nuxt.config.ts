@@ -1,7 +1,7 @@
 import type { ModuleOptions as PwaModuleOptions } from '@vite-pwa/nuxt'
 import type { NuxtConfig } from 'nuxt/schema'
 
-const config: NuxtConfig & { pwa: PwaModuleOptions } = {
+const config: NuxtConfig & { pwa: Partial<PwaModuleOptions> } = {
   modules: ['@nuxt/ui', '@vite-pwa/nuxt'],
   css: ['~/assets/css/main.css'],
   ssr: false,
@@ -22,9 +22,9 @@ const config: NuxtConfig & { pwa: PwaModuleOptions } = {
     manifest: false,
     registerType: 'autoUpdate',
     injectRegister: 'inline',
-    workbox: {
+    maximumFileSizeToCacheInBytes: 4 * 1024 * 1024,
+    generateSW: {
       globPatterns: ['**/*.{js,css,html,png,svg,ico,woff2}'],
-      maximumFileSizeToCacheInBytes: 4 * 1024 * 1024,
       navigateFallback: '/index.html',
       navigateFallbackDenylist: [/^\/api\//, /^\/xr(?:\/|$)/],
       runtimeCaching: [],
