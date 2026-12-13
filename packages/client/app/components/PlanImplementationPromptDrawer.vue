@@ -4,10 +4,13 @@ import BottomDrawerShell from './BottomDrawerShell.vue'
 
 const props = defineProps<{
   open: boolean
+  creating?: boolean
+  newThreadError?: string | null
 }>()
 
 const emit = defineEmits<{
   implement: []
+  implementNew: []
   revisePlan: [prompt: string]
   'update:open': [open: boolean]
 }>()
@@ -37,7 +40,7 @@ watch(() => props.open, async (open) => {
 }, { immediate: true })
 
 const submitRevisionPrompt = () => {
-  if (!trimmedRevisionPrompt.value) {
+  if (props.creating || !trimmedRevisionPrompt.value) {
     return
   }
 
@@ -50,13 +53,15 @@ const submitRevisionPrompt = () => {
   <BottomDrawerShell
     :open="props.open"
     title="Implement this plan?"
-    description="Start implementation now, or add more guidance to request an updated plan while staying in Plan mode."
+    :dismissible="!creating"
+    description="Continue here, start a new thread with just the plan, or ask for changes."
     body-class="px-4 pb-4 pt-2 md:px-5"
     @update:open="emit('update:open', $event)"
   >
     <div class="space-y-3">
       <UButton
         ref="implementButton"
+        :disabled="creating"
         type="button"
         color="primary"
         block
@@ -66,15 +71,37 @@ const submitRevisionPrompt = () => {
         Yes, implement this plan
       </UButton>
 
+      <UButton
+        type="button"
+        color="neutral"
+        variant="outline"
+        block
+        class="justify-center rounded-lg"
+        :loading="creating"
+        :disabled="creating || !!newThreadError"
+        @click="emit('implementNew')"
+      >
+        Implement in new thread
+      </UButton>
+      <p
+        v-if="newThreadError"
+        role="status"
+        class="text-sm text-muted"
+      >
+        {{ newThreadError }}
+      </p>
+
       <form
         class="space-y-2"
         @submit.prevent="submitRevisionPrompt"
       >
         <UInput
           v-model="revisionPrompt"
+          :disabled="creating"
           size="lg"
           class="w-full"
-          placeholder="Add more guidance and press Enter to update the plan"
+          aria-label="Plan revision instructions"
+          placeholder="What should change?"
         />
 
         <UButton
@@ -83,7 +110,7 @@ const submitRevisionPrompt = () => {
           variant="ghost"
           block
           class="justify-center rounded-lg"
-          :disabled="!trimmedRevisionPrompt"
+          :disabled="creating || !trimmedRevisionPrompt"
         >
           Update the plan
         </UButton>

@@ -65,7 +65,7 @@ const InputStub = defineComponent({
   }
 })
 
-const mountDrawer = (props: { open: boolean }) =>
+const mountDrawer = (props: { open: boolean, creating?: boolean, newThreadError?: string }) =>
   mount(PlanImplementationPromptDrawer, {
     attachTo: document.body,
     props,
@@ -93,6 +93,30 @@ describe('plan implementation prompt drawer', () => {
     await wrapper.get('button').trigger('click')
 
     expect(wrapper.emitted('implement')).toHaveLength(1)
+  })
+
+  it('offers the separate implementation action without changing the primary action', async () => {
+    const wrapper = mountDrawer({ open: true })
+    const button = wrapper.findAll('button')[1]!
+    expect(button.text()).toBe('Implement in new thread')
+    await button.trigger('click')
+    expect(wrapper.emitted('implementNew')).toHaveLength(1)
+    expect(wrapper.emitted('implement')).toBeUndefined()
+    await wrapper.setProps({ creating: true })
+    expect(wrapper.findAll('button').every(button => button.element.disabled)).toBe(true)
+    await wrapper.get('form').trigger('submit')
+    expect(wrapper.emitted('revisePlan')).toBeUndefined()
+  })
+
+  it('leaves same-thread actions usable when the runtime cannot prepare a plan', async () => {
+    const wrapper = mountDrawer({ open: true, newThreadError: 'Unsupported runtime' })
+    expect(wrapper.get('[role="status"]').text()).toBe('Unsupported runtime')
+    expect(wrapper.findAll('button')[1]!.element.disabled).toBe(true)
+    await wrapper.get('button').trigger('click')
+    expect(wrapper.emitted('implement')).toHaveLength(1)
+    await wrapper.get('.revision-input').setValue('Revise')
+    await wrapper.get('form').trigger('submit')
+    expect(wrapper.emitted('revisePlan')?.[0]).toEqual(['Revise'])
   })
 
   it('emits a trimmed plan revision prompt on submit', async () => {

@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { useRouter, useRuntimeConfig } from '#imports'
 import { useToast } from '@nuxt/ui/composables'
+import { startImplementationThread, submitApprovedPlan } from '../utils/implement-plan'
+import { approvedPlanError, completedPlan } from '~~/shared/plan-implementation-prompt'
 import { branchThread } from '../utils/branch-thread'
 import { createThreadDestination, supportsNewThreads } from '../utils/thread-destination'
 import { $fetch } from 'ofetch'
@@ -4471,6 +4473,44 @@ const branchActions = (message: ChatMessage) => {
   ]
 }
 
+const displayedPlan = computed(() => isPlanImplementationPromptOpen.value
+  ? completedPlan(messages.value, planImplementationPromptTurnId.value)
+  : null)
+const newThreadPlanError = computed(() => {
+  if (!newThreadsSupported.value) return 'Starting a new thread requires Codex 0.177.4 or later.'
+  const threadId = planImplementationPromptThreadId.value
+  if (!threadId || threadLastTurnStatuses.value[threadId] !== 'completed'
+    || latestPlanTurnId.value !== planImplementationPromptTurnId.value || isBusy.value || hasPendingRequest.value) {
+    return 'The plan is no longer ready. Wait for the latest turn to finish.'
+  }
+  return approvedPlanError(displayedPlan.value?.markdown)
+})
+
+const implementPlanInNewThread = async () => {
+  const source = captureSource()
+  const plan = displayedPlan.value
+  if (!source || !plan || creatingThread.value || newThreadPlanError.value) return
+  const model = selectedModel.value
+  const tier = selectedServiceTier.value
+  let created = false
+  await destination.run({
+    ...source,
+    kind: 'plan',
+    current: () => source.current() && !newThreadPlanError.value
+      && planImplementationPromptThreadId.value === source.sourceId
+      && displayedPlan.value?.turnId === plan.turnId
+      && displayedPlan.value.itemId === plan.itemId && displayedPlan.value.markdown === plan.markdown,
+    create: async target => {
+      const result = await startImplementationThread(target, model, tier)
+      created = true
+      return result
+    },
+    afterCreate: (target, result) => submitApprovedPlan(target, result, plan.markdown)
+  })
+  if (created && planImplementationPromptThreadId.value === source.sourceId
+    && planImplementationPromptTurnId.value === plan.turnId) closePlanImplementationPrompt()
+}
+
 const implementCurrentPlan = async () => {
   if (hasDraftContent.value) {
     setComposerError('Clear the current draft before starting plan implementation.')
@@ -4780,6 +4820,10 @@ const ensureRuntimeSubscriptions = () => {
         session.loadedThreadId.value = null
       }
       if (notification.method === 'turn/started') {
+        // An idle thread may start elsewhere with no local live stream.
+        if (isPlanImplementationPromptOpen.value && notificationTurnId(notification) !== planImplementationPromptTurnId.value) {
+          closePlanImplementationPrompt()
+        }
         asyncQuestions.turnStarted(notificationTurnId(notification))
         rememberThreadLastTurnStatus(lifecycleThreadId, 'inProgress')
       } else if (notification.method === 'turn/completed') {
@@ -6446,7 +6490,10 @@ watch(
 
   <PlanImplementationPromptDrawer
     :open="isPlanImplementationPromptOpen"
+    :creating="creatingThread"
+    :new-thread-error="newThreadPlanError"
     @implement="implementCurrentPlan"
+    @implement-new="implementPlanInNewThread"
     @revise-plan="requestPlanRevision"
     @update:open="(open) => {
       if (!open) {
