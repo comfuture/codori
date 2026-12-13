@@ -33,25 +33,31 @@ export const isUnsupportedHistoryMethod = (error: unknown) => {
 const turnLimit = 20
 const itemConcurrency = 5
 
-const readTurnItems = async (client: ThreadHistoryClient, threadId: string, turn: Turn) => {
+export const readSourceItems = async (
+  client: ThreadHistoryClient,
+  threadId: string,
+  turnId: string,
+  current = () => true
+) => {
   const items = new Map<string, HistoryItem>()
   const cursors = new Set<string>()
   let cursor: string | null = null
   do {
     const params: ThreadItemsListParams = {
-      threadId, turnId: turn.id, sortDirection: 'asc', limit: 100,
+      threadId, turnId, sortDirection: 'asc', limit: 100,
       ...(cursor ? { cursor } : {})
     }
     const page = await client.request<ThreadItemsListResponse>('thread/items/list', {
       ...params, deferOutput: { commandExecution: true, mcpToolCall: true }
     })
+    if (!current()) return []
     for (const entry of page.data) {
-      if (entry.turnId !== turn.id) throw new Error('Codex returned an item from a different turn.')
+      if (entry.turnId !== turnId) throw new Error('Codex returned an item from a different turn.')
       const { item } = entry
       // A review lifecycle item can share the bootstrap user message ID.
       const key = `${item.type}:${item.id}`
       items.set(key, entry.outputDeferred === true
-        ? { ...item, deferredOutput: { threadId, turnId: turn.id, itemId: item.id } }
+        ? { ...item, deferredOutput: { threadId, turnId, itemId: item.id } }
         : item)
     }
     cursor = page.nextCursor
@@ -60,12 +66,21 @@ const readTurnItems = async (client: ThreadHistoryClient, threadId: string, turn
       cursors.add(cursor)
     }
   } while (cursor)
+  return [...items.values()]
+}
+
+const readTurnItems = async (client: ThreadHistoryClient, threadId: string, turn: Turn) => {
+  const items = await readSourceItems(client, threadId, turn.id)
+  const keys = new Set(items.map(item => `${item.type}:${item.id}`))
   // A turn summary can include live messages that are not persisted yet.
   for (const item of turn.items) {
     const key = `${item.type}:${item.id}`
-    if (!items.has(key)) items.set(key, item)
+    if (!keys.has(key)) {
+      keys.add(key)
+      items.push(item)
+    }
   }
-  return { ...turn, items: [...items.values()], itemsView: 'full' as const }
+  return { ...turn, items, itemsView: 'full' as const }
 }
 
 // The caller supplies a workspace-scoped RPC client. Cursors are opaque and
@@ -98,31 +113,6 @@ export const readTurnWindow = async (
     return { turns: sortDirection === 'desc' ? fallback.data.slice().reverse() : fallback.data, nextCursor: fallback.nextCursor || null }
   }
   return { turns, nextCursor: page.nextCursor || null }
-}
-
-// There is no turn ID to cursor RPC. Probe only summary pages, starting at
-// each end, then hydrate at most one matching window. Never synthesize a cursor.
-export const findTurnWindow = async (
-  client: ThreadHistoryClient,
-  threadId: string,
-  turnId: string,
-  current: () => boolean
-) => {
-  for (const sortDirection of ['desc', 'asc'] as const) {
-    let cursor: string | null = null
-    for (let i = 0; i < 3 && current(); i++) {
-      const page: ThreadTurnsListResponse = await client.request('thread/turns/list', {
-        threadId, ...(cursor ? { cursor } : {}), limit: turnLimit, sortDirection, itemsView: 'summary'
-      })
-      if (!current()) return null
-      if (page.data.some(turn => turn.id === turnId)) {
-        return readTurnWindow(client, threadId, cursor, sortDirection)
-      }
-      if (!page.nextCursor || page.nextCursor === cursor) return null
-      cursor = page.nextCursor
-    }
-  }
-  return null
 }
 
 export const readThreadHistory = async (
