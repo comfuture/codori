@@ -529,17 +529,54 @@ describe('thread reactivation policy', () => {
 })
 
 describe('events received while opening a thread', () => {
+  const context = { threadId: 'thread', turnId: 'turn' }
+  const delta = (text: string, itemId = 'answer') => ({
+    method: 'item/agentMessage/delta' as const, params: { ...context, itemId, delta: text }
+  })
+  const plan = (text: string) => ({
+    method: 'item/plan/delta' as const, params: { ...context, itemId: 'plan', delta: text }
+  })
+
   it('skips seeds and text already present in history without suppressing new events', () => {
     const item = asAgentMessageItem({ id: 'answer', text: 'Saved answer' })
-    const context = { threadId: 'thread', turnId: 'turn' }
-    const delta = (text: string) => ({
-      method: 'item/agentMessage/delta' as const, params: { ...context, itemId: item.id, delta: text }
-    })
     const completed = { method: 'turn/completed' as const, params: { threadId: 'thread', turn: makeTurn('turn', 'completed') } }
     expect(pendingHistoryNotifications([
       { method: 'item/started', params: { ...context, item, startedAtMs: 0 } },
       delta(' ans'), delta('wer'), completed
     ], itemToMessages(item))).toEqual([completed])
     expect(pendingHistoryNotifications([delta(' live')], itemToMessages(item))).toEqual([delta(' live')])
+  })
+
+  it('replays only the unsaved chunks, even when consecutive deltas are identical', () => {
+    const saved = itemToMessages(asAgentMessageItem({ id: 'answer', text: 'Hello' }))
+    const hello = delta('Hello')
+    expect(pendingHistoryNotifications([hello, delta(' world')], saved)).toEqual([delta(' world')])
+    expect(pendingHistoryNotifications([hello, hello], saved)).toEqual([hello])
+  })
+
+  it('trims partial chunks independently without reordering interleaved notifications', () => {
+    const saved = [
+      ...itemToMessages(asAgentMessageItem({ id: 'answer', text: 'Earlier: abababa' })),
+      ...itemToMessages({ type: 'plan', id: 'plan', text: 'Step 1' })
+    ]
+    const chunk = delta('ababac')
+    const other = delta('live', 'other')
+    const completed = { method: 'turn/completed' as const, params: { threadId: 'thread', turn: makeTurn('turn', 'completed') } }
+    expect(pendingHistoryNotifications([
+      plan('Ste'), other, chunk, plan('p 1: test'), delta('!'), completed
+    ], saved)).toEqual([other, delta('c'), plan(': test'), delta('!'), completed])
+    expect(chunk.params.delta).toBe('ababac')
+  })
+
+  it('discards all deltas for a redacted item while replaying other items', () => {
+    const saved = itemToMessages({
+      ...asAgentMessageItem({ id: 'answer', text: 'private' }),
+      moderation: {
+        moderated: true, promptWellbeingResults: null,
+        display: { version: 1, mode: 'block', reason: { kind: 'cyber' } }
+      }
+    })
+    expect(pendingHistoryNotifications([delta('private'), plan('live'), delta(' more')], saved))
+      .toEqual([plan('live')])
   })
 })
