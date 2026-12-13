@@ -98,6 +98,7 @@ import {
   useChatSession,
   type LiveStream
 } from '../composables/useChatSession'
+import { useThreadDraft } from '../composables/useThreadDraft'
 import { useChats } from '../composables/useChats'
 import { useProjects } from '../composables/useProjects'
 import { useRpc } from '../composables/useRpc'
@@ -1832,12 +1833,33 @@ const applyDraftTextState = (
   nextMentions: SkillAutocompleteSelection[] = [],
   nextMentionSelections: MentionAutocompleteSelection[] = []
 ) => {
-  skipNextSkillMentionSync = true
-  skipNextMentionSelectionSync = true
+  if (nextText !== input.value) {
+    skipNextSkillMentionSync = true
+    skipNextMentionSelectionSync = true
+  }
   input.value = nextText
   insertedSkillMentions.value = cloneSkillMentions(nextMentions)
   insertedMentionSelections.value = cloneMentionSelections(nextMentionSelections)
 }
+
+useThreadDraft({
+  threadId: routeThreadId,
+  drafts: session.drafts,
+  read: () => ({
+    text: input.value,
+    skills: cloneSkillMentions(),
+    mentions: cloneMentionSelections(),
+    attachments: attachments.value,
+    model: selectedModel.value,
+    effort: selectedEffort.value,
+    serviceTier: selectedServiceTier.value
+  }),
+  restore: draft => {
+    applyDraftTextState(draft?.text ?? '', draft?.skills, draft?.mentions)
+    replaceAttachments(draft?.attachments ?? [])
+    attachmentError.value = null
+  }
+})
 
 const moveSlashHighlight = (delta: number) => {
   if (!filteredSlashCommands.value.length) {
@@ -3140,7 +3162,11 @@ const hydrateThread = async (threadId: string) => {
             return
           }
 
-          promptCatalog.reset(threadSelection(response.thread, resumeResponse, previousTier))
+          const selection = threadSelection(response.thread, resumeResponse, previousTier)
+          const draft = session.drafts.get(threadId)
+          promptCatalog.reset(draft?.model ? {
+            ...selection, model: draft.model, effort: draft.effort, serviceTier: draft.serviceTier
+          } : selection)
           await loadPromptControls()
         }
       )
