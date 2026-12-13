@@ -7,7 +7,8 @@ import {
 import type { CodexRpcNotification } from '../shared/codex-rpc'
 
 const completedMessage = (input: {
-  phase?: 'commentary' | 'final_answer' | null
+  phase?: 'commentary' | 'partial_answer' | 'final_answer' | null
+  moderated?: boolean
   text?: string
   itemType?: string
 } = {}) => ({
@@ -21,6 +22,7 @@ const completedMessage = (input: {
       id: 'item-1',
       text: input.text ?? 'The task is ready.',
       phase: input.phase === undefined ? 'final_answer' : input.phase,
+      moderation: input.moderated ? { moderated: true, display: null, promptWellbeingResults: null } : null,
       memoryCitation: null,
       delivery: null
     }
@@ -29,6 +31,9 @@ const completedMessage = (input: {
 
 describe('activity notification policy', () => {
   it('extracts only completed assistant text that merits attention', () => {
+    expect(extractActivityNotificationCandidate(completedMessage({ phase: 'partial_answer' }))).toBeNull()
+    expect(extractActivityNotificationCandidate(completedMessage({ moderated: true }))).toBeNull()
+    expect(extractActivityNotificationCandidate(completedMessage({ phase: null }))).not.toBeNull()
     expect(extractActivityNotificationCandidate(completedMessage())).toEqual({
       threadId: 'thread-1',
       turnId: 'turn-1',

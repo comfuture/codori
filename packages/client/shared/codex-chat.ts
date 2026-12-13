@@ -669,6 +669,11 @@ const shouldHideReviewBootstrapUserMessage = (
   return getUserMessageText(item) === reviewLifecycle.review.trim()
 }
 
+export const canDisplayAgentMessage = (item: Extract<ThreadItem, { type: 'agentMessage' }>) => {
+  const moderation = item.moderation
+  return moderation?.display ? moderation.display.mode === 'show' : !moderation?.moderated
+}
+
 export const itemToMessages = (
   item: ThreadItem,
   options: ItemToMessagesOptions = {}
@@ -685,6 +690,20 @@ export const itemToMessages = (
       }]
     }
     case 'agentMessage':
+      if (!canDisplayAgentMessage(item)) {
+        // Replace any streamed draft under the same ID, including its questions.
+        return [{
+          id: item.id,
+          role: 'assistant',
+          parts: [{
+            type: 'text',
+            text: item.moderation?.display?.mode === 'hide'
+              ? 'This answer is hidden. [Find a helpline](https://findahelpline.com/)'
+              : 'This answer is unavailable.',
+            state: 'done'
+          }]
+        }]
+      }
       return [{
         id: item.id,
         role: 'assistant',
