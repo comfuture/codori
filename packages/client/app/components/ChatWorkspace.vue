@@ -1522,7 +1522,7 @@ const subscribeThreadNotifications = (threadId: string, liveStream: LiveStream) 
     }
 
     if (targetThreadId && targetThreadId !== threadId) {
-      if (liveStream.observedSubagentThreadIds.has(targetThreadId)) {
+      if (liveStream.observedSubagentThreadIds.has(targetThreadId) || getSubagentPanel(targetThreadId)) {
         applySubagentNotification(targetThreadId, notification)
       }
       return
@@ -2734,6 +2734,8 @@ const {
 } = planWorkflow
 
 const subagentPanelsController = useSubagentPanelsController({
+  workspace: workspaceScope,
+  activeThreadId,
   projectId: workspaceId.value,
   subagentPanels,
   ensureProjectRuntime,
@@ -3685,7 +3687,7 @@ const applyTurnStartedNotification = (
 
 const applyItemStartedNotification = (notification: CodexRpcNotification) => {
   const params = notification.params as { item: ThreadItem }
-  if (params.item.type === 'collabAgentToolCall') {
+  if (params.item.type === 'collabAgentToolCall' || params.item.type === 'subAgentActivity') {
     applySubagentActivityItem(params.item)
   }
   if (params.item.type === 'plan') {
@@ -3708,7 +3710,7 @@ const applyItemStartedNotification = (notification: CodexRpcNotification) => {
 
 const applyItemCompletedNotification = (notification: CodexRpcNotification) => {
   const params = notification.params as { item: ThreadItem }
-  if (params.item.type === 'collabAgentToolCall') {
+  if (params.item.type === 'collabAgentToolCall' || params.item.type === 'subAgentActivity') {
     applySubagentActivityItem(params.item)
   }
   if (params.item.type === 'plan') {

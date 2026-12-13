@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import {
   CHAT_SCROLL_BOTTOM_THRESHOLD_PX,
+  captureChatScrollAnchor,
+  restoreChatScrollAnchor,
+  shouldLoadEarlier,
   chatScrollDistanceFromBottom,
   isChatScrollNearBottom,
   resolveChatScrollPinnedState
@@ -118,5 +121,49 @@ describe('chat scroll state', () => {
         clientHeight: 500
       }
     })).toBe(false)
+  })
+})
+
+describe('loading earlier turns', () => {
+  it('only triggers on upward movement near the top', () => {
+    const at = (scrollTop: number) => ({ scrollTop, scrollHeight: 2000, clientHeight: 500 })
+    expect(shouldLoadEarlier(at(0), null)).toBe(false)
+    expect(shouldLoadEarlier(at(30), at(20))).toBe(false)
+    expect(shouldLoadEarlier(at(500), at(550))).toBe(false)
+    expect(shouldLoadEarlier(at(60), at(170))).toBe(true)
+  })
+
+  it('anchors the first visible row independently of native scrolling and new output below it', () => {
+    let top = 48
+    const row = {
+      dataset: { chatMessageId: 'assistant' },
+      getBoundingClientRect: () => ({ top, bottom: top + 130 })
+    }
+    const viewport = {
+      getBoundingClientRect: () => ({ top: 50 }),
+      querySelectorAll: () => [{ dataset: {}, getBoundingClientRect: () => ({ bottom: 49 }) }, row],
+      scrollHeight: 1000,
+      scrollTop: 70
+    } as unknown as HTMLElement
+    const anchor = captureChatScrollAnchor(viewport)
+    expect(anchor).toMatchObject({ id: 'assistant', offset: -2 })
+    Object.assign(viewport, { scrollTop: 100, scrollHeight: 1550 })
+    top += 370
+    restoreChatScrollAnchor(viewport, anchor)
+    expect(viewport.scrollTop).toBe(470)
+    top = 48
+    restoreChatScrollAnchor(viewport, anchor)
+    expect(viewport.scrollTop).toBe(470)
+  })
+
+  it('uses height difference if grouping removed the anchor', () => {
+    const viewport = {
+      getBoundingClientRect: () => ({ top: 0 }),
+      querySelectorAll: () => [],
+      scrollHeight: 1200,
+      scrollTop: 0
+    } as unknown as HTMLElement
+    restoreChatScrollAnchor(viewport, { height: 900, scrollTop: 50, offset: 0, id: 'old' })
+    expect(viewport.scrollTop).toBe(350)
   })
 })

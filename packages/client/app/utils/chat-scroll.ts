@@ -51,3 +51,34 @@ export const resolveChatScrollPinnedState = ({
   const scrollableRangeShrank = maxScrollTop(current) < maxScrollTop(previous)
   return !scrollTopMovedUp || scrollableRangeShrank
 }
+
+const messageNodes = (viewport: HTMLElement) =>
+  Array.from(viewport.querySelectorAll<HTMLElement>('[data-chat-message-id]'))
+
+export const captureChatScrollAnchor = (viewport: HTMLElement) => {
+  const top = viewport.getBoundingClientRect().top
+  const node = messageNodes(viewport).find(element => element.getBoundingClientRect().bottom > top)
+  return {
+    id: node?.dataset.chatMessageId,
+    offset: node ? node.getBoundingClientRect().top - top : 0,
+    height: viewport.scrollHeight,
+    scrollTop: viewport.scrollTop
+  }
+}
+
+export const restoreChatScrollAnchor = (
+  viewport: HTMLElement,
+  anchor: ReturnType<typeof captureChatScrollAnchor>
+) => {
+  const node = anchor.id && messageNodes(viewport).find(element => element.dataset.chatMessageId === anchor.id)
+  // Measure the actual row, so new output below it and browser scroll anchoring
+  // don't get counted as extra space above the reader.
+  if (node) {
+    viewport.scrollTop += node.getBoundingClientRect().top - viewport.getBoundingClientRect().top - anchor.offset
+  } else {
+    viewport.scrollTop = anchor.scrollTop + viewport.scrollHeight - anchor.height
+  }
+}
+
+export const shouldLoadEarlier = (current: ChatScrollMetrics, previous: ChatScrollMetrics | null) =>
+  Boolean(previous && current.scrollTop < previous.scrollTop && current.scrollTop <= 120)

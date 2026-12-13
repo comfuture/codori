@@ -5,11 +5,16 @@ const sharedStickToBottomStates = new Map<string, boolean>()
 
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { provideDeferredToolOutput } from '../composables/useDeferredToolOutput'
+import { useRpc } from '../composables/useRpc'
+import type { SubagentHistory } from '../composables/useSubagentPanelsController'
+import { captureChatScrollAnchor, restoreChatScrollAnchor, shouldLoadEarlier } from '../utils/chat-scroll'
+import { workspaceKey } from '~~/shared/workspace'
 import type { VisualSubagentPanel } from '~~/shared/codex-chat'
 import { resolveSubagentStatusMeta, type SubagentAccent } from '~~/shared/subagent-panels'
 
 const props = withDefaults(defineProps<{
-  agent: VisualSubagentPanel
+  agent: VisualSubagentPanel & { history?: SubagentHistory }
   projectId?: string | null
   accent?: SubagentAccent | null
   expanded?: boolean
@@ -30,6 +35,13 @@ const emit = defineEmits<{
   collapse: []
 }>()
 
+const { getWorkspaceClient } = useRpc()
+provideDeferredToolOutput(() => {
+  const workspace = props.agent.history?.workspace
+  if (!workspace) throw new Error('Subagent workspace unavailable.')
+  return getWorkspaceClient(workspace)
+})
+
 const SCROLL_RETRY_DELAY_MS = 48
 const SCROLL_RETRY_COUNT = 4
 const SCROLL_STICKY_THRESHOLD_PX = 24
@@ -39,7 +51,10 @@ let scrollRetryTimer: number | null = null
 let isTickPending = false
 
 const statusMeta = computed(() => resolveSubagentStatusMeta(props.agent.status))
-const scrollStateKey = computed(() => `${props.scrollScope}:${props.agent.threadId}`)
+const scrollStateKey = computed(() => {
+  const workspace = props.agent.history?.workspace
+  return `${workspace ? workspaceKey(workspace) : props.projectId}:${props.scrollScope}:${props.agent.threadId}`
+})
 const lastMessageSignature = computed(() => {
   const lastMessage = props.agent.messages.at(-1)
   if (!lastMessage) {
@@ -143,6 +158,7 @@ const queueScrollToBottom = (attempt = 0) => {
       isTickPending = false
     }
 
+    if (sharedStickToBottomStates.get(scrollStateKey.value) === false) return
     scrollToBottom()
     if (attempt >= SCROLL_RETRY_COUNT) {
       return
@@ -155,8 +171,33 @@ const queueScrollToBottom = (attempt = 0) => {
 }
 
 const onScroll = () => {
+  const container = scrollContainer.value
+  if (!container) return
+  const scrollTop = sharedScrollPositions.get(scrollStateKey.value)
   rememberScrollState()
+  if (scrollTop === undefined || container.scrollTop >= scrollTop) return
+  clearScrollRetry()
+  const history = props.agent.history
+  if (history?.nextCursor && !history.loading && !history.failed
+    && shouldLoadEarlier(container, { scrollTop, scrollHeight: container.scrollHeight, clientHeight: container.clientHeight })) {
+    void history.loadOlder()
+  }
 }
+
+// Capture after the request resolves, before Vue prepends any rows. The reader
+// may have moved while the request was outstanding.
+watch(() => props.agent.history?.boundary ?? props.agent.messages[0]?.id, async (_, previousId) => {
+  const container = scrollContainer.value
+  if (!container || !previousId || !props.agent.messages.some(message => message.id === previousId)) return
+  const key = scrollStateKey.value
+  const anchor = captureChatScrollAnchor(container)
+  sharedStickToBottomStates.set(key, false)
+  clearScrollRetry()
+  await nextTick()
+  if (container !== scrollContainer.value || key !== scrollStateKey.value) return
+  restoreChatScrollAnchor(container, anchor)
+  rememberScrollState()
+})
 
 watch(scrollContainer, (container) => {
   if (!container) {
@@ -170,11 +211,7 @@ watch(scrollContainer, (container) => {
   }
 }, { immediate: true })
 
-watch(() => props.agent.threadId, (_, previousThreadId) => {
-  if (previousThreadId) {
-    rememberScrollState()
-  }
-
+watch(scrollStateKey, () => {
   clearScrollRetry()
   void nextTick(() => {
     restoreScrollState()
@@ -255,6 +292,17 @@ onBeforeUnmount(() => {
       class="min-h-0 flex-1 overflow-y-auto px-3 py-2"
       @scroll="onScroll"
     >
+      <UButton
+        v-if="agent.history && (agent.history.nextCursor || agent.history.failed)"
+        class="mb-2"
+        color="neutral"
+        variant="ghost"
+        size="xs"
+        :loading="agent.history.loading"
+        :label="agent.history.failed ? 'Retry loading history' : 'Load earlier messages'"
+        @click="agent.history.loadOlder()"
+      />
+
       <div
         v-if="agent.messages.length === 0"
         class="rounded-lg border border-dashed border-default px-3 py-4 text-sm text-muted"
@@ -265,6 +313,8 @@ onBeforeUnmount(() => {
       <UChatMessages
         v-else
         :messages="agent.messages"
+        :should-scroll-to-bottom="false"
+        :auto-scroll="false"
         :status="agent.status === 'pendingInit' || agent.status === 'running' ? 'streaming' : 'ready'"
         :user="{
           ui: {
@@ -278,6 +328,8 @@ onBeforeUnmount(() => {
       >
         <template #content="{ message }">
           <MessageContent
+            :data-chat-message-id="message.id"
+            :workspace="agent.history?.workspace"
             :message="message as VisualSubagentPanel['messages'][number]"
             :project-id="projectId ?? undefined"
           />

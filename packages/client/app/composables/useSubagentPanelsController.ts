@@ -1,10 +1,13 @@
-import type { Ref } from 'vue'
+import { reactive, toValue, type MaybeRef, type Ref } from 'vue'
+import { pendingHistoryNotifications } from '../utils/thread-reactivation'
 import type { LiveStream, SubagentPanelState } from './useChatSession'
 import {
   ITEM_PART,
   eventToMessage,
   isSubagentActiveStatus,
   itemToMessages,
+  prependHistoryMessages,
+  reconcileHistoryMessages,
   replaceStreamingMessage,
   threadToMessages,
   upsertStreamingMessage,
@@ -25,17 +28,28 @@ import {
 } from '~~/shared/codex-rpc'
 import type { Thread } from '~~/shared/generated/codex-app-server/v2/Thread'
 import type { ThreadItem } from '~~/shared/generated/codex-app-server/v2/ThreadItem'
-import type { ThreadReadResponse } from '~~/shared/generated/codex-app-server/v2/ThreadReadResponse'
+import { workspaceKey, type RpcWorkspace } from '~~/shared/workspace'
+import { readThreadHistory, readTurnWindow, type ThreadHistoryClient } from '~~/shared/thread-history'
 
-type ThreadReadClient = {
-  request<T>(method: 'thread/read', params: { threadId: string, includeTurns: true }): Promise<T>
+export type SubagentHistory = {
+  workspace: RpcWorkspace
+  parentThreadId: string | null
+  nextCursor: string | null
+  boundary?: string
+  loading: boolean
+  failed: boolean
+  loadOlder: () => Promise<void>
 }
 
+type ControlledPanel = SubagentPanelState & { history?: SubagentHistory }
+
 type UseSubagentPanelsControllerOptions = {
+  workspace: MaybeRef<RpcWorkspace>
+  activeThreadId: Ref<string | null>
   projectId: string
   subagentPanels: Ref<SubagentPanelState[]>
   ensureProjectRuntime: () => Promise<void>
-  getClient: (projectId: string) => ThreadReadClient
+  getClient: (projectId: string) => ThreadHistoryClient
   isActiveTurnStatus: (value: string | null | undefined) => boolean
   currentLiveStream: () => LiveStream | null
 }
@@ -103,9 +117,9 @@ const fallbackMcpToolMessage = (itemId: string): ChatMessage => ({
 })
 
 export const useSubagentPanelsController = (options: UseSubagentPanelsControllerOptions) => {
-  const subagentBootstrapPromises = new Map<string, Promise<void>>()
+  const subagentBootstrapPromises = new WeakMap<SubagentHistory, Promise<void>>()
 
-  const getSubagentPanel = (threadId: string) =>
+  const getSubagentPanel = (threadId: string): ControlledPanel | undefined =>
     options.subagentPanels.value.find(panel => panel.threadId === threadId)
 
   const createSubagentPanelState = (threadId: string): SubagentPanelState => ({
@@ -123,7 +137,7 @@ export const useSubagentPanelsController = (options: UseSubagentPanelsController
 
   const upsertSubagentPanel = (
     threadId: string,
-    updater: (panel: SubagentPanelState | undefined) => SubagentPanelState
+    updater: (panel: ControlledPanel | undefined) => ControlledPanel
   ) => {
     const current = getSubagentPanel(threadId)
     const nextPanel = updater(current)
@@ -290,91 +304,157 @@ export const useSubagentPanelsController = (options: UseSubagentPanelsController
     )
   }
 
-  const bootstrapSubagentPanel = async (threadId: string) => {
-    if (!threadId) {
-      return
+  const isCurrent = (threadId: string, history: SubagentHistory) =>
+    options.activeThreadId.value === history.parentThreadId
+    && workspaceKey(toValue(options.workspace)) === workspaceKey(history.workspace)
+    && getSubagentPanel(threadId)?.history === history
+
+  const attachOlderPages = (history: SubagentHistory, thread: Thread) => {
+    const seen = new Set<string>()
+    const threadId = thread.id
+    history.loadOlder = async () => {
+      const cursor = history.nextCursor
+      if (!cursor || history.loading || !isCurrent(threadId, history)) return
+      history.loading = true
+      history.failed = false
+      try {
+        const page = await readTurnWindow(options.getClient(options.projectId), threadId, cursor)
+        if (!isCurrent(threadId, history)) return
+        const earlier = threadToMessages({ ...thread, turns: page.turns })
+        updateSubagentPanelMessages(threadId, messages => prependHistoryMessages(messages, earlier, history.boundary))
+        history.boundary = earlier[0]?.id ?? history.boundary
+        seen.add(cursor)
+        history.nextCursor = page.nextCursor && !seen.has(page.nextCursor) ? page.nextCursor : null
+      } catch {
+        history.failed = true
+      } finally {
+        history.loading = false
+      }
+    }
+  }
+
+  const bootstrapSubagentPanel = async (threadId: string): Promise<void> => {
+    if (!threadId) return
+    const previous = getSubagentPanel(threadId)
+    if (previous?.history && isCurrent(threadId, previous.history)) {
+      const pending = subagentBootstrapPromises.get(previous.history)
+      if (pending) return pending
     }
 
-    const existingPromise = subagentBootstrapPromises.get(threadId)
-    if (existingPromise) {
-      await existingPromise
-      return
-    }
+    // Use the history instance as the request identity. A refresh or a route
+    // change invalidates any outstanding page from the previous snapshot.
+    const history: SubagentHistory = reactive({
+      workspace: toValue(options.workspace),
+      parentThreadId: options.activeThreadId.value,
+      nextCursor: null,
+      loading: true,
+      failed: false,
+      loadOlder: () => bootstrapSubagentPanel(threadId)
+    })
+    upsertSubagentPanel(threadId, panel => ({
+      ...(panel ?? createSubagentPanelState(threadId)),
+      history,
+      bootstrapped: false
+    }))
 
     const bootstrapPromise = (async () => {
       try {
         await options.ensureProjectRuntime()
-        const client = options.getClient(options.projectId)
-        const response = await client.request<ThreadReadResponse>('thread/read', {
-          threadId,
-          includeTurns: true
-        })
-        const activeTurn = [...response.thread.turns].reverse().find(turn => options.isActiveTurnStatus(turn.status))
-        const pendingNotifications = getSubagentPanel(threadId)?.bufferedNotifications.slice() ?? []
-
+        if (!isCurrent(threadId, history)) return
+        const { thread, historyPage } = await readThreadHistory(options.getClient(options.projectId), threadId)
+        if (!isCurrent(threadId, history)) return
+        if (thread.id !== threadId) throw new Error('Unexpected subagent thread.')
+        const activeTurn = thread.turns.findLast(turn => options.isActiveTurnStatus(turn.status))
+        const latest = threadToMessages(thread)
+        const previousPage = previous?.history
+        const currentIds = new Set(latest.map(message => message.id))
+        const overlaps = historyPage && previousPage && !previousPage.failed
+          && previous.messages.some(message => currentIds.has(message.id))
+        history.boundary = overlaps ? previousPage.boundary : latest[0]?.id
+        history.nextCursor = overlaps ? previousPage.nextCursor : historyPage?.nextCursor ?? null
+        attachOlderPages(history, { ...thread, turns: [] })
         upsertSubagentPanel(threadId, (panel) => {
           const basePanel = panel ?? createSubagentPanelState(threadId)
           return {
             ...basePanel,
-            name: resolveSubagentName(threadId, response.thread),
-            role: response.thread.agentRole ?? basePanel.role ?? null,
-            messages: threadToMessages(response.thread),
+            name: resolveSubagentName(threadId, thread),
+            role: thread.agentRole ?? basePanel.role ?? null,
+            messages: historyPage ? reconcileHistoryMessages(previous?.messages ?? [], basePanel.messages, latest) : latest,
             turnId: activeTurn?.id ?? null,
-            bootstrapped: true,
-            bufferedNotifications: [],
-            status: panel?.status
-              ?? (activeTurn ? 'running' : basePanel.status)
-              ?? null,
+            status: activeTurn ? 'running' : basePanel.status,
             lastSeenAt: Date.now()
           }
         })
-
-        for (const notification of pendingNotifications) {
-          applySubagentNotification(threadId, notification)
-        }
       } catch {
-        upsertSubagentPanel(threadId, (panel) => ({
-          ...(panel ?? createSubagentPanelState(threadId)),
-          lastSeenAt: Date.now()
-        }))
+        history.failed = true
       } finally {
-        subagentBootstrapPromises.delete(threadId)
+        history.loading = false
+        subagentBootstrapPromises.delete(history)
+        if (isCurrent(threadId, history)) {
+          const panel = getSubagentPanel(threadId)!
+          const pending = history.failed
+            ? panel.bufferedNotifications
+            : pendingHistoryNotifications(panel.bufferedNotifications, panel.messages)
+          upsertSubagentPanel(threadId, () => ({ ...panel, bootstrapped: true, bufferedNotifications: [] }))
+          for (const notification of pending) {
+            applySubagentNotification(threadId, notification)
+          }
+        }
       }
     })()
 
-    subagentBootstrapPromises.set(threadId, bootstrapPromise)
+    subagentBootstrapPromises.set(history, bootstrapPromise)
     await bootstrapPromise
   }
 
-  const applySubagentActivityItem = (item: Extract<ThreadItem, { type: 'collabAgentToolCall' }>) => {
-    const orderedThreadIds = [
-      ...item.receiverThreadIds,
-      ...Object.keys(item.agentsStates).filter(threadId => !item.receiverThreadIds.includes(threadId))
-    ]
+  const applySubagentActivityItem = (
+    item: Extract<ThreadItem, { type: 'collabAgentToolCall' | 'subAgentActivity' }>,
+    onlyMissing = false
+  ) => {
+    const orderedThreadIds = item.type === 'subAgentActivity'
+      ? [item.agentThreadId]
+      : new Set([...item.receiverThreadIds, ...Object.keys(item.agentsStates)])
 
     for (const threadId of orderedThreadIds) {
-      const agentState = item.agentsStates[threadId]
+      if (!threadId || threadId === options.activeThreadId.value || (onlyMissing && getSubagentPanel(threadId))) continue
+      const status = item.type === 'subAgentActivity'
+        ? (item.kind === 'started' || item.kind === 'interacted' ? 'running' : item.kind)
+        : item.agentsStates[threadId]?.status
+      const current = getSubagentPanel(threadId)
+      const becameInactive = status && !isSubagentActiveStatus(status) && isSubagentActiveStatus(current?.status ?? null)
       rememberObservedSubagentThread(threadId)
       upsertSubagentPanel(threadId, (panel) => {
         const basePanel = panel ?? createSubagentPanelState(threadId)
         return {
           ...basePanel,
-          status: agentState?.status ?? basePanel.status,
+          status: status ?? basePanel.status,
           lastSeenAt: Date.now()
         }
       })
+      if (!current?.bootstrapped || becameInactive) void bootstrapSubagentPanel(threadId)
     }
+  }
 
-    for (const threadId of orderedThreadIds) {
-      void bootstrapSubagentPanel(threadId)
+  const discoverEarlierSubagents = (turns: Thread['turns']) => {
+    for (const turn of [...turns].reverse()) {
+      for (const item of [...turn.items].reverse()) {
+        if (item.type === 'collabAgentToolCall' || item.type === 'subAgentActivity') applySubagentActivityItem(item, true)
+      }
     }
   }
 
   const rebuildSubagentPanelsFromThread = (thread: Thread) => {
-    options.subagentPanels.value = []
+    options.subagentPanels.value = options.subagentPanels.value.filter((panel: ControlledPanel) =>
+      panel.history?.parentThreadId === thread.id
+      && workspaceKey(panel.history.workspace) === workspaceKey(toValue(options.workspace))
+    )
+    for (const panel of options.subagentPanels.value) {
+      rememberObservedSubagentThread(panel.threadId)
+      void bootstrapSubagentPanel(panel.threadId)
+    }
     for (const turn of thread.turns) {
       for (const item of turn.items) {
-        if (item.type === 'collabAgentToolCall') {
+        if (item.type === 'collabAgentToolCall' || item.type === 'subAgentActivity') {
           applySubagentActivityItem(item)
         }
       }
@@ -406,14 +486,14 @@ export const useSubagentPanelsController = (options: UseSubagentPanelsController
         upsertSubagentPanel(threadId, (existingPanel) => ({
           ...(existingPanel ?? createSubagentPanelState(threadId)),
           turnId: notificationTurnId(notification),
-          status: existingPanel?.status === 'completed' ? existingPanel.status : 'running',
+          status: 'running',
           lastSeenAt: Date.now()
         }))
         return
       }
       case 'item/started': {
         const params = notification.params as { item: ThreadItem }
-        if (params.item.type === 'collabAgentToolCall') {
+        if (params.item.type === 'collabAgentToolCall' || params.item.type === 'subAgentActivity') {
           applySubagentActivityItem(params.item)
         }
         seedSubagentStreamingMessage(threadId, params.item)
@@ -421,7 +501,7 @@ export const useSubagentPanelsController = (options: UseSubagentPanelsController
       }
       case 'item/completed': {
         const params = notification.params as { item: ThreadItem }
-        if (params.item.type === 'collabAgentToolCall') {
+        if (params.item.type === 'collabAgentToolCall' || params.item.type === 'subAgentActivity') {
           applySubagentActivityItem(params.item)
         }
         for (const nextMessage of itemToMessages(params.item)) {
@@ -574,6 +654,7 @@ export const useSubagentPanelsController = (options: UseSubagentPanelsController
     bootstrapSubagentPanel,
     applySubagentActivityItem,
     rebuildSubagentPanelsFromThread,
+    discoverEarlierSubagents,
     applySubagentNotification
   }
 }

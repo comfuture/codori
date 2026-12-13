@@ -5,6 +5,7 @@ import {
   createThreadReactivationRecoveryCoordinator,
   findActiveTurn,
   hydrateThreadView,
+  pendingHistoryNotifications,
   isConstrainedBrowserRequiringDeferredSync,
   isActiveTurnStatus,
   recoverThreadAfterReactivation,
@@ -13,6 +14,7 @@ import {
   resolveHydratedActiveTurn,
   shouldAttemptThreadReactivationSync
 } from '../app/utils/thread-reactivation'
+import { asAgentMessageItem, itemToMessages } from '../shared/codex-chat'
 import type { ThreadReadResponse } from '../shared/generated/codex-app-server/v2/ThreadReadResponse'
 import type { ThreadResumeResponse } from '../shared/generated/codex-app-server/v2/ThreadResumeResponse'
 import type { Thread } from '../shared/generated/codex-app-server/v2/Thread'
@@ -418,5 +420,21 @@ describe('thread reactivation policy', () => {
       threadId: 'thread-voice',
       includeTurns: true
     })
+  })
+})
+
+describe('events received while opening a thread', () => {
+  it('skips seeds and text already present in history without suppressing new events', () => {
+    const item = asAgentMessageItem({ id: 'answer', text: 'Saved answer' })
+    const context = { threadId: 'thread', turnId: 'turn' }
+    const delta = (text: string) => ({
+      method: 'item/agentMessage/delta' as const, params: { ...context, itemId: item.id, delta: text }
+    })
+    const completed = { method: 'turn/completed' as const, params: { threadId: 'thread', turn: makeTurn('turn', 'completed') } }
+    expect(pendingHistoryNotifications([
+      { method: 'item/started', params: { ...context, item, startedAtMs: 0 } },
+      delta(' ans'), delta('wer'), completed
+    ], itemToMessages(item))).toEqual([completed])
+    expect(pendingHistoryNotifications([delta(' live')], itemToMessages(item))).toEqual([delta(' live')])
   })
 })

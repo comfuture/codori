@@ -26,7 +26,10 @@ const partKey = (messageId: string | undefined, part: ChatPart, index: number) =
 </script>
 
 <template>
-  <div class="space-y-3">
+  <div
+    class="space-y-3"
+    :data-chat-message-id="message?.id"
+  >
     <MessagePartAsyncDelivery
       v-if="!message?.questions?.length"
       :delivery="message?.delivery"
