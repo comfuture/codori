@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
+import { sampleFixture } from './thread-sample-fixture'
 import type { Thread } from '../shared/generated/codex-app-server/v2/Thread'
 import { inlineResources } from '../shared/thread-resources'
 import type { Turn } from '../shared/generated/codex-app-server/v2/Turn'
@@ -1406,4 +1407,90 @@ it('locates an exact source in a grouped row without matching the same ID in ano
   const rows = groupTranscriptMessages([...members, ...itemToMessages(asAgentMessageItem({ id: 'answer', text: 'ok' }))])
   expect(findSourceRow(rows, { turnId: 'turn', itemId: 'two' })?.id).toContain('tool-group')
   expect(findSourceRow(rows, { turnId: 'other', itemId: 'two' })).toBeUndefined()
+})
+
+describe('isolated side questions', () => {
+  it('replaces provisional text with the final answer and exposes only the returned usage', async () => {
+    const { sample, requestScoped, result, delta } = sampleFixture()
+    await sample.ask('  ', false)
+    expect(requestScoped).not.toHaveBeenCalled()
+    const pending = sample.ask('  Question  ', false)
+    expect(requestScoped).toHaveBeenCalledExactlyOnceWith('thread/sample', {
+      threadId: 'root', expectedTurnId: 'turn-1', stream: true, prompt: 'Question',
+      disableMcp: true, allowInProgressTurn: false
+    }, expect.anything())
+    delta('pre')
+    delta('view')
+    expect(sample.text).toBe('preview')
+    result.resolve({ sourceTurnId: 'turn-1', text: 'Final', inputTokens: 51, cachedInputTokens: 2, outputTokens: 9 })
+    await pending
+    expect(sample.text).toBe('Final')
+    expect(sample.usage).toBe('51 input · 2 cached · 9 output')
+    expect(sample.pending).toBe(false)
+    delta('late')
+    expect(sample.text).toBe('Final')
+  })
+
+  it('requires explicit running consent and rejects changed sources before submission', async () => {
+    const { sample, requestScoped, result } = sampleFixture({ running: true })
+    await sample.ask('Question', false)
+    expect(requestScoped).not.toHaveBeenCalled()
+    const pending = sample.ask('Question', true)
+    expect(requestScoped.mock.calls[0]![1]).toMatchObject({ allowInProgressTurn: true })
+    result.reject(new Error('source mismatch'))
+    await pending
+    expect(sample.error).toBe('source mismatch')
+    sample.handleNotification({
+      method: 'turn/started', params: { threadId: 'root', turn: makeTurn({ id: 'turn-2', status: 'inProgress', items: [], error: null }) }
+    })
+    await sample.ask('Another question', true)
+    expect(sample.error).toContain('thread changed')
+    expect(requestScoped).toHaveBeenCalledTimes(1)
+  })
+
+  it.each(['null', 'wrong turn', 'failure', 'timeout'])('clears provisional text after %s', async kind => {
+    vi.useFakeTimers()
+    try {
+      const { sample, requestScoped, result, delta } = sampleFixture()
+      const pending = sample.ask('Question', false)
+      delta('discard this')
+      if (kind === 'failure') result.reject(new Error('RPC error'))
+      else {
+        if (kind === 'timeout') {
+          vi.advanceTimersByTime(120000)
+          expect(requestScoped.mock.calls[0]![2].signal.aborted).toBe(true)
+        }
+        result.resolve({ sourceTurnId: kind === 'wrong turn' ? 'other' : 'turn-1', text: kind === 'null' ? null : 'late' })
+      }
+      await pending
+      expect(sample.text).toBe('')
+      expect(sample.pending).toBe(false)
+      expect(sample.error).toBeTruthy()
+      expect(requestScoped).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it.each([
+    { enabled: false }, { agent: 'codex/0.154.0' }, { agent: 'unknown' },
+    { thread: { ephemeral: true } }, { thread: { parentThreadId: 'parent' } },
+    { thread: { attachedToThreadId: 'owner' } }, { thread: { turns: [] } },
+    { thread: { status: { type: 'notLoaded' as const } } }
+  ])('keeps ineligible experiments unavailable (%j)', async options => {
+    const { sample, requestScoped } = sampleFixture(options)
+    expect(sample.visible).toBe(false)
+    await sample.ask('Question', true)
+    expect(requestScoped).not.toHaveBeenCalled()
+  })
+
+  it('disables a server that rejects the experimental method without sending a turn', async () => {
+    const { sample, requestScoped, result } = sampleFixture()
+    const pending = sample.ask('Question', false)
+    result.reject(Object.assign(new Error('Unavailable'), { code: -32601 }))
+    await pending
+    expect(sample.visible).toBe(false)
+    expect(sample.error).toContain('does not support')
+    expect(requestScoped).toHaveBeenCalledTimes(1)
+  })
 })

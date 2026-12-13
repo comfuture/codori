@@ -337,3 +337,34 @@ describe('connection-scoped RPC requests', () => {
     expect(ScopedSocket.sockets.at(-1)?.sent.map(row => row.method)).toEqual(['initialize', 'initialized'])
   })
 })
+
+describe('side question RPC', () => {
+  it('isolates deltas from parent events and cancels only the sample', async () => {
+    const { client, socket } = await connectedClient()
+    const parent = vi.fn()
+    client.subscribe(parent)
+    const controller = new AbortController()
+    const onNotification = vi.fn()
+    const sample = client.requestScoped('thread/sample', {}, { signal: controller.signal, onNotification })
+    const normal = client.request('thread/queue/list')
+    await Promise.resolve()
+    const requestId = socket.sent.find(row => row.method === 'thread/sample')!.id
+    const otherId = socket.sent.find(row => row.method === 'thread/queue/list')!.id
+    const delta = { method: 'thread/sample/textDelta', params: { requestId, delta: 'provisional' } }
+    const turn = { method: 'turn/started', params: { threadId: 'root' } }
+    socket.receive(delta)
+    socket.receive(turn)
+    socket.receive({ method: delta.method, params: { ...delta.params, requestId: otherId } })
+    await Promise.resolve()
+    controller.abort()
+    socket.receive(delta)
+    socket.receive({ id: requestId, result: { text: null } })
+    socket.receive({ id: otherId, result: { data: ['queued'] } })
+    await expect(sample).rejects.toMatchObject({ name: 'AbortError' })
+    await expect(normal).resolves.toEqual({ data: ['queued'] })
+    expect(socket.sent.at(-1)).toMatchObject({ method: 'thread/sample/cancel', params: { requestId } })
+    expect(socket.sent.some(row => row.method === 'turn/interrupt')).toBe(false)
+    expect(onNotification).toHaveBeenCalledExactlyOnceWith(delta)
+    expect(parent).toHaveBeenCalledExactlyOnceWith(turn)
+  })
+})
