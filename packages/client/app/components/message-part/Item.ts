@@ -33,7 +33,11 @@ export default defineComponent({
       const itemData = props.part.data as ItemData
       switch (itemData.kind) {
         case 'command_execution':
-          return h(MessageItemCommandExecution, { item: itemData.item })
+          return h(MessageItemCommandExecution, {
+            key: JSON.stringify(itemData.deferredOutput),
+            item: itemData.item,
+            deferredOutput: itemData.deferredOutput
+          })
         case 'file_change':
           return h(MessageItemFileChange, {
             item: itemData.item,
@@ -41,6 +45,8 @@ export default defineComponent({
           })
         case 'mcp_tool_call':
           return h(MessageItemMcpToolCall, {
+            key: JSON.stringify(itemData.deferredOutput),
+            deferredOutput: itemData.deferredOutput,
             item: itemData.item,
             progressMessages: itemData.progressMessages
           })

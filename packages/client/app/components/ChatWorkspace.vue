@@ -65,6 +65,7 @@ import {
   shouldAttemptThreadReactivationSync,
   type ThreadReactivationReason
 } from '../utils/thread-reactivation'
+import { provideDeferredToolOutput } from '../composables/useDeferredToolOutput'
 import { useChatAttachments, type DraftAttachment } from '../composables/useChatAttachments'
 import { useComposerHighlights } from '../composables/useComposerHighlights'
 import { useChatGoalWorkflow } from '../composables/useChatGoalWorkflow'
@@ -311,6 +312,7 @@ const getRuntimeClient = () => {
 
   return getWorkspaceClient(scope)
 }
+provideDeferredToolOutput(getRuntimeClient)
 const {
   onCompositionStart,
   onCompositionEnd,
