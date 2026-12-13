@@ -96,7 +96,7 @@ export const createThreadDestination = (options: DestinationOptions) => {
         }
         if (projectId) {
           options.syncProject(thread)
-          return
+          return thread
         }
         const chat = await options.fetchChat(workspace.id)
         if (chat.chatId !== workspace.id || chat.chatPath !== cwd || (chat.threadId && chat.threadId !== threadId)) {
@@ -107,6 +107,7 @@ export const createThreadDestination = (options: DestinationOptions) => {
         if (linked.chatId !== workspace.id || linked.chatPath !== cwd || linked.threadId !== threadId) {
           throw new Error('Could not verify the new chat’s thread.')
         }
+        return thread
       }
       // Recovery can repair a failed link or navigation, never repeat a
       // creation, preparation or a potentially acknowledged turn/start.
@@ -125,9 +126,9 @@ export const createThreadDestination = (options: DestinationOptions) => {
           }
         }
       }
-      await verifyAndLink()
+      const thread = await verifyAndLink()
       assertCurrent()
-      await request.afterCreate?.(target, result)
+      await request.afterCreate?.(target, { ...result, thread })
       assertCurrent()
       await options.navigate(route)
     } catch (error) {
