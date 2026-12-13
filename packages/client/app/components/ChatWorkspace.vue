@@ -82,6 +82,7 @@ import ThreadFind from './ThreadFind.vue'
 import { isTranscriptFind } from '../utils/thread-find'
 import { useThreadAction } from '../composables/useThreadActions'
 import type { ThreadSearchOccurrence, ThreadSearchOccurrencesParams, ThreadSearchOccurrencesResponse } from '~~/shared/generated/codex-app-server/v2'
+import { useVisibleReceipt } from '../composables/useVisibleReceipt'
 import { useTranscriptHistory } from '../composables/useTranscriptHistory'
 import { provideDeferredToolOutput } from '../composables/useDeferredToolOutput'
 import type { HistorySnapshot } from '~~/shared/thread-history'
@@ -375,7 +376,7 @@ const stickyFooterRef = ref<HTMLElement | null>(null)
 const stickyFooterHeight = ref(140)
 const pinnedToBottom = ref(true)
 const session = useChatSession(workspaceSessionKey)
-const { syncThreadSummary, updateThreadSummaryTitle } = useThreadSummaries(workspaceSessionKey)
+const { receipts, syncThreadSummary, updateThreadSummaryTitle } = useThreadSummaries(workspaceSessionKey)
 const {
   messages,
   subagentPanels,
@@ -2681,6 +2682,11 @@ const {
   rows: displayMessages, sourcePage, selectedId: selectedSourceId
 } = history
 const findOpen = ref(false)
+const delivery = useVisibleReceipt({
+  receipts, getClient: getRuntimeClient, threadId: activeThreadId,
+  viewport: scrollViewport, history, finding: findOpen, messages
+})
+const { unread, marker: unreadMarker, jumping, notice: readNotice } = delivery
 const findPanel = ref<InstanceType<typeof ThreadFind>>()
 const findUnsupported = ref(false)
 const canFind = () => Boolean(activeThreadId.value && history.paginated.value !== false && !findUnsupported.value)
@@ -2933,6 +2939,7 @@ const updatePinnedState = () => {
 
 const onTranscriptScroll = () => {
   const previous = lastScrollMetrics
+  delivery.check()
   history.releaseOnScroll()
   updatePinnedState()
   if (!selectedSourceId.value && !historyError.value && lastScrollMetrics && shouldLoadEarlier(lastScrollMetrics, previous)) {
@@ -3031,6 +3038,7 @@ const scheduleScrollToBottom = async (behavior: ScrollBehavior = 'auto') => {
 
 const maintainBottomScrollIfPinned = () => {
   history.restorePosition()
+  delivery.check()
   updatePinnedState()
   if (pinnedToBottom.value) {
     void scheduleScrollToBottom('auto')
@@ -3080,11 +3088,12 @@ const rememberThreadLastTurnStatus = (
 }
 
 let lifecycleVersion = 0
-const syncThreadSnapshot = (response: HistorySnapshot, before: ChatMessage[], version: number) => {
+const syncThreadSnapshot = (response: HistorySnapshot, before: ChatMessage[], version: number, receiptVersion: number) => {
   const { thread } = response
   if (thread.id !== activeThreadId.value) throw new Error('Codex returned history for a different thread.')
   session.loadedThreadId.value = thread.status.type === 'notLoaded' ? null : thread.id
   history.sync(response, before)
+  delivery.snapshot(response, receiptVersion)
   if (pinnedToBottom.value) void scheduleScrollToBottom('auto')
   threadTitle.value = resolveThreadSummaryTitle(thread)
   syncThreadSummary(thread)
@@ -3126,6 +3135,7 @@ const hydrateThread = async (threadId: string) => {
       lastScrollMetrics = null
     }
     const before = messages.value.slice()
+    const receiptVersion = receipts.begin()
     error.value = null
     tokenUsage.value = null
     latestPlanTurnId.value = null
@@ -3186,7 +3196,7 @@ const hydrateThread = async (threadId: string) => {
       permissionProfile.value = resumeResponse?.activePermissionProfile?.id ?? null
       refreshWorkspaceGitBranchesInBackground('thread/resume')
       realtimeVoiceContextEpoch.value += 1
-      if (!syncThreadSnapshot(response, before, version)) return
+      if (!syncThreadSnapshot(response, before, version, receiptVersion)) return
       markAwaitingAssistantOutput(false)
       if (response.thread.forkedFromId) void goalWorkflow.getGoal(threadId).catch(() => {})
       const activeTurn = resolveHydratedActiveTurn({
@@ -3265,6 +3275,7 @@ const performActiveThreadReactivation = async (reason: ThreadReactivationReason)
 
   const requestVersion = loadVersion.value
   const before = messages.value.slice()
+  const receiptVersion = receipts.begin()
   const version = lifecycleVersion
   const stale = () => activeThreadId.value !== threadId || disposed || loadVersion.value !== requestVersion
   const client = getRuntimeClient()
@@ -3313,7 +3324,7 @@ const performActiveThreadReactivation = async (reason: ThreadReactivationReason)
 
     permissionProfile.value = resumeResponse.activePermissionProfile?.id ?? null
     refreshWorkspaceGitBranchesInBackground('thread/resume')
-    if (!syncThreadSnapshot(readResponse, before, version)) return true
+    if (!syncThreadSnapshot(readResponse, before, version, receiptVersion)) return true
     markAwaitingAssistantOutput(false)
     lastWorkspaceDeactivatedAt = null
 
@@ -4816,6 +4827,11 @@ const ensureRuntimeSubscriptions = () => {
   releaseServerRequestHandler = client.setServerRequestHandler(handleServerRequest)
   releaseRuntimeNotificationSubscription = client.subscribe((notification) => {
     if (notification.method === 'account/updated') closeLibrary()
+    if (notification.method === 'thread/readState/changed') {
+      const { threadId, readState } = notification.params
+      receipts.hydrate(threadId, readState)
+      return
+    }
     const lifecycleThreadId = notificationThreadId(notification)
     if (lifecycleThreadId && lifecycleThreadId === activeThreadId.value) {
       if (notification.method === 'thread/closed'
@@ -4831,6 +4847,7 @@ const ensureRuntimeSubscriptions = () => {
         rememberThreadLastTurnStatus(lifecycleThreadId, 'inProgress')
       } else if (notification.method === 'turn/completed') {
         rememberThreadLastTurnStatus(lifecycleThreadId, notificationTurnStatus(notification))
+        delivery.completed(notification.params.turn)
       } else if (notification.method === 'turn/failed') {
         rememberThreadLastTurnStatus(lifecycleThreadId, 'failed')
       }
@@ -4863,6 +4880,9 @@ const ensureRuntimeSubscriptions = () => {
     }
     if (connectionState === 'connected' && realtimeVoiceRpcWasDisconnected) {
       realtimeVoiceRpcWasDisconnected = false
+      if (activeThreadId.value && receipts.states.has(activeThreadId.value)) {
+        void receipts.refresh(client, activeThreadId.value).catch(() => {})
+      }
       void realtimeVoice.recoverTransportFailure().finally(() => {
         realtimeVoiceRpcConnectionEpoch.value += 1
       })
@@ -5475,6 +5495,25 @@ watch(
 
 <template>
   <section class="relative flex h-full min-h-0 flex-col bg-default">
+    <div
+      v-if="!findOpen && (unread || readNotice)"
+      class="flex shrink-0 flex-wrap items-center justify-center gap-1 border-b border-default px-2 py-1"
+    >
+      <UButton
+        v-if="unread"
+        icon="i-lucide-mail"
+        label="Jump to first unread"
+        size="sm"
+        variant="ghost"
+        :loading="jumping"
+        @click="delivery.jump"
+      />
+      <span
+        v-if="readNotice"
+        role="status"
+        class="text-xs text-muted"
+      >{{ readNotice }}</span>
+    </div>
     <ThreadFind
       v-if="findOpen && activeThreadId"
       ref="findPanel"
@@ -5634,13 +5673,19 @@ watch(
           compact
         >
           <template #content="{ message }">
+            <div
+              v-if="message.id === unreadMarker"
+              class="mb-2 border-t border-primary pt-1 text-xs font-medium text-primary"
+            >
+              First unread
+            </div>
             <MessageContent
               :message="message as ChatMessage"
               :class="{ 'rounded-md ring-2 ring-primary/60 ring-offset-4 ring-offset-default': message.id === selectedSourceId }"
               :project-id="workspaceKind === 'project' ? workspaceId : undefined"
               :workspace="{ kind: workspaceKind, id: workspaceId }"
               :workspace-root-path="selectedProject?.projectPath ?? null"
-              allow-async-reply
+              :allow-async-reply="!sourcePage"
               @answer="openAsyncQuestion"
             />
           </template>
