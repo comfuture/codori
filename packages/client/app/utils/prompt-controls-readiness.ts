@@ -15,22 +15,13 @@ export const hasPromptSubmissionContent = (
 ) => text.trim().length > 0 || attachmentCount > 0
 
 export const runThreadHydrationWithoutPromptControlsGate = async <Result>(
-  ensureReady: () => Promise<void>,
   hydrate: () => Promise<Result>,
-  syncPromptControls: (result: Result) => void
+  loadControls: (result: Result) => Promise<void>
 ): Promise<Result> => {
-  const promptControlsReady = ensureReady().then(
-    () => true,
-    () => false
-  )
+  // Only the hydrated thread knows its provider. Do not block the transcript
+  // on that provider's catalog or fall back to the host's current default.
   const result = await hydrate()
-
-  void promptControlsReady.then((ready) => {
-    if (ready) {
-      syncPromptControls(result)
-    }
-  }).catch(() => {})
-
+  void loadControls(result).catch(() => {})
   return result
 }
 

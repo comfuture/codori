@@ -1,12 +1,12 @@
 import { computed, ref, shallowRef, type Ref } from 'vue'
 import type { ChatMessage, SubagentAgentStatus, VisualSubagentPanel } from '~~/shared/codex-chat'
 import type { CollaborationModeMask } from '~~/shared/collaboration-mode'
-import type { ReasoningEffort } from '~~/shared/generated/codex-app-server/ReasoningEffort'
+import { createPromptCatalog } from '../utils/prompt-catalog'
 import type { CodexRpcNotification } from '~~/shared/codex-rpc'
 import type { ThreadGoal } from '~~/shared/generated/codex-app-server/v2/ThreadGoal'
 import type { TurnStatus } from '~~/shared/generated/codex-app-server/v2/TurnStatus'
 import type { ThreadPlanState } from '~~/shared/turn-plan'
-import type { ModelOption, TokenUsageSnapshot } from '~~/shared/chat-prompt-controls'
+import type { TokenUsageSnapshot } from '~~/shared/chat-prompt-controls'
 
 export type ChatStatus = 'ready' | 'submitted' | 'streaming' | 'error'
 
@@ -35,7 +35,7 @@ export type SubagentPanelState = VisualSubagentPanel & {
   status: SubagentAgentStatus
 }
 
-export type ChatSession = {
+export type ChatSession = ReturnType<typeof createPromptCatalog> & {
   messages: Ref<ChatMessage[]>
   subagentPanels: Ref<SubagentPanelState[]>
   threadGoals: Ref<Record<string, ThreadGoal>>
@@ -55,14 +55,6 @@ export type ChatSession = {
   pendingRealtimeVoiceConnectThreadId: Ref<string | null>
   pendingRealtimeVoiceMicrophoneActivation: Ref<boolean>
   loadVersion: Ref<number>
-  promptControlsLoaded: Ref<boolean>
-  promptControlsLoading: Ref<boolean>
-  promptControlsError: Ref<string | null>
-  availableModels: Ref<ModelOption[]>
-  selectedModel: Ref<string>
-  selectedEffort: Ref<ReasoningEffort>
-  selectedServiceTier: Ref<string | null>
-  modelContextWindow: Ref<number | null>
   tokenUsage: Ref<TokenUsageSnapshot | null>
   latestPlanTurnId: Ref<string | null>
   queuedPlanImplementationPromptTurnId: Ref<string | null>
@@ -105,14 +97,7 @@ const createSession = (): ChatSession => {
     pendingRealtimeVoiceConnectThreadId: ref(null) as Ref<string | null>,
     pendingRealtimeVoiceMicrophoneActivation: ref(false),
     loadVersion: ref(0),
-    promptControlsLoaded: ref(false),
-    promptControlsLoading: ref(false),
-    promptControlsError: ref(null) as Ref<string | null>,
-    availableModels: ref([]) as Ref<ModelOption[]>,
-    selectedModel: ref(''),
-    selectedEffort: ref('medium') as Ref<ReasoningEffort>,
-    selectedServiceTier: ref(null) as Ref<string | null>,
-    modelContextWindow: ref(null) as Ref<number | null>,
+    ...createPromptCatalog(),
     tokenUsage: ref(null) as Ref<TokenUsageSnapshot | null>,
     latestPlanTurnId: ref(null) as Ref<string | null>,
     queuedPlanImplementationPromptTurnId: ref(null) as Ref<string | null>,
@@ -151,4 +136,10 @@ export const promoteChatSession = (sourceProjectId: string, targetProjectId: str
 
   sessions.set(targetProjectId, session)
   sessions.delete(sourceProjectId)
+}
+
+export const invalidateDefaultCatalogs = () => {
+  for (const session of sessions.values()) {
+    session.promptCatalog.invalidateDefault()
+  }
 }
