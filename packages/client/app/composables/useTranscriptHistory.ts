@@ -1,6 +1,6 @@
 import { computed, nextTick, ref, shallowRef, type Ref } from 'vue'
-import { findSourceRow, groupTranscriptMessages, type TranscriptSource, prependHistoryMessages, reconcileHistoryMessages, threadToMessages, type ChatMessage } from '~~/shared/codex-chat'
-import { findTurnWindow, readTurnWindow, type HistorySnapshot, type ThreadHistoryClient, type TurnWindow } from '~~/shared/thread-history'
+import { findSourceRow, groupTranscriptMessages, type TranscriptSource, prependHistoryMessages, reconcileHistoryMessages, threadToMessages, turnItemsToMessages, type ChatMessage } from '~~/shared/codex-chat'
+import { readSourceItems, readTurnWindow, type HistorySnapshot, type ThreadHistoryClient, type TurnWindow } from '~~/shared/thread-history'
 import { captureChatScrollAnchor, restoreChatScrollAnchor } from '../utils/chat-scroll'
 
 export const useTranscriptHistory = (options: {
@@ -47,13 +47,15 @@ export const useTranscriptHistory = (options: {
       row = target ? findSourceRow(live, target) : cursor.value ? undefined : live[0]
       if (!row && paginated.value) {
         const client = options.getClient()
-        const window = !target
-          ? await readTurnWindow(client, threadId, null, 'asc')
-          : target.turnCursor
-            ? await readTurnWindow(client, threadId, target.turnCursor)
-            : await findTurnWindow(client, threadId, target.turnId, current)
-        if (!current() || !window) return false
-        page = threadToMessages({ turns: window.turns, historyMode: 'paginated' })
+        if (target && !target.turnCursor) {
+          const items = await readSourceItems(client, threadId, target.turnId, current)
+          if (!current()) return false
+          page = turnItemsToMessages({ id: target.turnId, items })
+        } else {
+          const window = await readTurnWindow(client, threadId, target?.turnCursor, target ? 'desc' : 'asc')
+          if (!current()) return false
+          page = threadToMessages({ turns: window.turns, historyMode: 'paginated' })
+        }
         const grouped = groupTranscriptMessages(page)
         row = target ? findSourceRow(grouped, target) : grouped[0]
       }

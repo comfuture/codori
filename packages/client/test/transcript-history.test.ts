@@ -110,12 +110,17 @@ describe('source navigation', () => {
     expect(history.sourcePage.value).toBeNull()
   })
 
-  it('bounds summary probes without a cursor and supports an ascending thread start', async () => {
-    const { request, history } = setup()
-    let i = 0
-    request.mockImplementation(async () => ({ data: [turn('other')], nextCursor: String(++i) }))
-    expect(await history.revealSource({ turnId: 'missing' })).toBe(false)
-    expect(request).toHaveBeenCalledTimes(6)
+  it('reads a middle turn by ID without scanning turn pages or inferring a completed turn', async () => {
+    const { request, history, messages } = setup()
+    request.mockResolvedValueOnce({
+      data: [{ turnId: 'middle', item: asAgentMessageItem({ id: 'answer', text: 'middle' }) }], nextCursor: null
+    })
+    expect(await history.revealSource({ turnId: 'middle' })).toBe(true)
+    expect(request).toHaveBeenCalledTimes(1)
+    expect(request).toHaveBeenCalledWith('thread/items/list', expect.objectContaining({ turnId: 'middle' }))
+    expect(history.rows.value[0]).toMatchObject({ id: 'answer', turnId: 'middle' })
+    expect(messages.value.map(row => row.id)).toEqual(['latest'])
+    request.mockResolvedValueOnce({ data: [turn('start')], nextCursor: null })
     expect(await history.revealStart()).toBe(true)
     expect(request).toHaveBeenLastCalledWith('thread/turns/list', expect.objectContaining({ sortDirection: 'asc' }))
   })

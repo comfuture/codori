@@ -670,7 +670,7 @@ const getUserMessageText = (item: Extract<ThreadItem, { type: 'userMessage' }>) 
 
 const shouldHideReviewBootstrapUserMessage = (
   item: Extract<ThreadItem, { type: 'userMessage' }>,
-  turn: Turn
+  turn: Pick<Turn, 'items'>
 ) => {
   const reviewLifecycle = turn.items.find((candidate): candidate is Extract<ThreadItem, { type: 'enteredReviewMode' | 'exitedReviewMode' }> =>
     (candidate.type === 'enteredReviewMode' || candidate.type === 'exitedReviewMode')
@@ -915,37 +915,43 @@ export const itemToMessages = (
   }
 }
 
-const turnHasAgentMessageWithReviewOutput = (turn: Turn, reviewOutput: string) =>
+const turnHasAgentMessageWithReviewOutput = (turn: Pick<Turn, 'items'>, reviewOutput: string) =>
   turn.items.some(item =>
     item.type === 'agentMessage'
     && hasSameReviewOutputText(item.text, reviewOutput)
   )
 
-export const threadToMessages = (thread: Pick<Thread, 'turns' | 'historyMode'>) =>
-  thread.turns.flatMap((turn) =>
-    turn.items.flatMap((item) => {
-      if (item.type === 'userMessage' && shouldHideReviewBootstrapUserMessage(item, turn)) {
-        return []
-      }
+// Item-only source reads carry no turn status. Keep this projection independent
+// from the session's completed turns, prompt state and branch eligibility.
+export const turnItemsToMessages = (
+  turn: Pick<Turn, 'id' | 'items'> & Partial<Pick<Turn, 'status'>>,
+  includeTurnId = true
+) =>
+  turn.items.flatMap((item) => {
+    if (item.type === 'userMessage' && shouldHideReviewBootstrapUserMessage(item, turn)) {
+      return []
+    }
 
-      const messages = itemToMessages(item, {
-        includeReviewOutput: item.type === 'exitedReviewMode'
-          ? !turnHasAgentMessageWithReviewOutput(turn, item.review)
-          : undefined,
-        webSearchPending: item.type === 'webSearch' && turn.status === 'inProgress',
-        webSearchStatus: item.type === 'webSearch'
-          ? (turn.status === 'failed'
-            ? 'failed'
-            : turn.status === 'inProgress'
-              ? 'inProgress'
-              : 'completed')
-          : undefined
-      })
-      return thread.historyMode === 'paginated'
-        ? messages.map(message => ({ ...message, turnId: turn.id }))
-        : messages
+    const messages = itemToMessages(item, {
+      includeReviewOutput: item.type === 'exitedReviewMode'
+        ? !turnHasAgentMessageWithReviewOutput(turn, item.review)
+        : undefined,
+      webSearchPending: item.type === 'webSearch' && turn.status === 'inProgress',
+      webSearchStatus: item.type === 'webSearch' && turn.status
+        ? (turn.status === 'failed'
+          ? 'failed'
+          : turn.status === 'inProgress'
+            ? 'inProgress'
+            : 'completed')
+        : undefined
     })
-  )
+    return includeTurnId
+      ? messages.map(message => ({ ...message, turnId: turn.id }))
+      : messages
+  })
+
+export const threadToMessages = (thread: Pick<Thread, 'turns' | 'historyMode'>) =>
+  thread.turns.flatMap(turn => turnItemsToMessages(turn, thread.historyMode === 'paginated'))
 
 // IDs from live notifications may arrive before their turn is persisted.
 // Keep existing instances on overlap, including optimistic messages and deltas.
