@@ -7,6 +7,7 @@ import type { ThreadGoal } from '~~/shared/generated/codex-app-server/v2/ThreadG
 import type { TurnStatus } from '~~/shared/generated/codex-app-server/v2/TurnStatus'
 import type { ThreadPlanState } from '~~/shared/turn-plan'
 import type { TokenUsageSnapshot } from '~~/shared/chat-prompt-controls'
+import type { ThreadDrafts } from './useThreadDraft'
 
 export type ChatStatus = 'ready' | 'submitted' | 'streaming' | 'error'
 
@@ -36,6 +37,7 @@ export type SubagentPanelState = VisualSubagentPanel & {
 }
 
 export type ChatSession = ReturnType<typeof createPromptCatalog> & {
+  drafts: ThreadDrafts
   messages: Ref<ChatMessage[]>
   subagentPanels: Ref<SubagentPanelState[]>
   threadGoals: Ref<Record<string, ThreadGoal>>
@@ -79,6 +81,7 @@ export const useHasActiveChatTurn = () => computed(() =>
 
 const createSession = (): ChatSession => {
   const session: ChatSession = {
+    drafts: new Map(),
     messages: ref([]) as Ref<ChatMessage[]>,
     subagentPanels: ref([]) as Ref<SubagentPanelState[]>,
     threadGoals: ref({}) as Ref<Record<string, ThreadGoal>>,

@@ -1,5 +1,7 @@
 // @vitest-environment jsdom
 
+import { createThreadDestination } from '../app/utils/thread-destination'
+import type { ThreadStartResponse } from '../shared/generated/codex-app-server/v2/ThreadStartResponse'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   createThreadReactivationRecoveryCoordinator,
@@ -578,5 +580,82 @@ describe('events received while opening a thread', () => {
     })
     expect(pendingHistoryNotifications([delta('private'), plan('live'), delta(' more')], saved))
       .toEqual([plan('live')])
+  })
+})
+
+describe('separate thread destinations', () => {
+  const fixture = () => {
+    let chat = { chatId: 'new', chatPath: '/new', threadId: null as string | null }
+    const child = { id: 'child', cwd: '/new', projectId: null, ephemeral: false }
+    const create = vi.fn(async () => ({ thread: child, cwd: child.cwd }) as ThreadStartResponse)
+    const request = vi.fn().mockResolvedValue({ thread: child })
+    const options = {
+      createChat: vi.fn(async () => chat),
+      startChat: vi.fn(async () => chat),
+      fetchChat: vi.fn(async () => chat),
+      setChatThread: vi.fn(async (_id: string, threadId: string) => (chat = { ...chat, threadId })),
+      syncProject: vi.fn(),
+      getClient: vi.fn(() => ({
+        connect: async () => {},
+        getInitializeResponse: () => ({ userAgent: 'Codex Desktop/0.177.4 (fixture)' }),
+        request
+      })),
+      navigate: vi.fn(),
+      report: vi.fn()
+    }
+    const input = {
+      source: { kind: 'chat' as const, id: 'old' }, sourceId: 'parent', cwd: '/old',
+      create, current: () => true, afterCreate: vi.fn()
+    }
+    return { options, input, run: createThreadDestination(options).run }
+  }
+
+  it('links only a distinct chat, verifies it and recovers without repeating work', async () => {
+    const { options, input, run } = fixture()
+    input.afterCreate.mockRejectedValueOnce(new Error('submission timed out'))
+    await Promise.all([run(input), run(input)])
+    expect(options.getClient).toHaveBeenCalledWith({ kind: 'chat', id: 'new' })
+    expect(options.setChatThread.mock.calls).toEqual([['new', 'child']])
+    expect(options.navigate).not.toHaveBeenCalled()
+    const recovery = options.report.mock.calls[0]![1]
+    expect(recovery.threadId).toBe('child')
+    await recovery.open()
+    expect(options.navigate).toHaveBeenCalledWith('/chats/new')
+    expect(options.setChatThread).toHaveBeenCalledTimes(1)
+    expect(options.createChat).toHaveBeenCalledTimes(1)
+    expect(input.create).toHaveBeenCalledTimes(1)
+    expect(input.afterCreate).toHaveBeenCalledTimes(1)
+  })
+
+  it('repairs a failed mapping without another creation or submission', async () => {
+    const { options, input, run } = fixture()
+    options.setChatThread.mockRejectedValueOnce(new Error('offline'))
+    await run(input)
+    await options.report.mock.calls[0]![1].open()
+    expect(options.navigate).toHaveBeenCalledWith('/chats/new')
+    expect(input.create).toHaveBeenCalledTimes(1)
+    expect(input.afterCreate).not.toHaveBeenCalled()
+  })
+
+  it('refuses an unexpected workspace or a reused source ID', async () => {
+    for (const child of [{ id: 'child', cwd: '/old' }, { id: 'parent', cwd: '/new' }]) {
+      const { options, input, run } = fixture()
+      input.create.mockResolvedValueOnce({ thread: child, cwd: child.cwd } as ThreadStartResponse)
+      await run(input)
+      expect(options.report).toHaveBeenCalled()
+      expect(options.setChatThread).not.toHaveBeenCalled()
+      expect(input.afterCreate).not.toHaveBeenCalled()
+      expect(options.navigate).not.toHaveBeenCalled()
+    }
+  })
+
+  it('keeps a newly created child reachable after the source route changes', async () => {
+    const { options, input, run } = fixture()
+    input.current = () => !input.create.mock.calls.length
+    await run(input)
+    expect(input.afterCreate).not.toHaveBeenCalled()
+    expect(options.navigate).not.toHaveBeenCalled()
+    await options.report.mock.calls[0]![1].open()
+    expect(options.navigate).toHaveBeenCalledWith('/chats/new')
   })
 })

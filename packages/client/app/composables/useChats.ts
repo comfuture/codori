@@ -21,6 +21,9 @@ const mergeChat = (chats: ChatSessionRecord[], nextChat: ChatSessionRecord) => {
 
 export const useChats = () => {
   const chats = useState<ChatSessionRecord[]>('codori-chats', () => [])
+  // Creating a destination may evict the open source from the five recent
+  // rows. Keep fetched routes addressable independently of sidebar order.
+  const knownChats = useState<Record<string, ChatSessionRecord>>('codori-known-chats', () => ({}))
   const loaded = useState<boolean>('codori-chats-loaded', () => false)
   const loading = useState<boolean>('codori-chats-loading', () => false)
   const createPending = useState<boolean>('codori-chats-create-pending', () => false)
@@ -37,6 +40,7 @@ export const useChats = () => {
 
   const applyChatResponse = (response: ChatResponse) => {
     const nextChat = response.chat as ChatSessionRecord
+    knownChats.value[nextChat.chatId] = nextChat
     chats.value = mergeChat(chats.value, nextChat)
     return nextChat
   }
@@ -50,6 +54,7 @@ export const useChats = () => {
     error.value = null
     try {
       const response = await $fetch<ChatsResponse>(toApiUrl('/chats'))
+      for (const chat of response.chats) knownChats.value[chat.chatId] = chat
       chats.value = response.chats.slice(0, 5)
       loaded.value = true
     } catch (caughtError) {
@@ -111,6 +116,7 @@ export const useChats = () => {
       ), {
         method: 'DELETE'
       })
+      delete knownChats.value[response.chatId]
       chats.value = chats.value.filter(chat => chat.chatId !== response.chatId)
       return response
     } finally {
@@ -146,12 +152,6 @@ export const useChats = () => {
       ? threadId.trim()
       : null
 
-    chats.value = chats.value.map(chat =>
-      chat.chatId === chatId
-        ? { ...chat, threadId: nextThreadId, updatedAt: Date.now() }
-        : chat
-    )
-
     const response = await $fetch<ChatResponse>(toApiUrl(
       `/chats/${encodeChatIdSegment(chatId)}/thread`
     ), {
@@ -167,7 +167,7 @@ export const useChats = () => {
     if (!chatId) {
       return null
     }
-    return chats.value.find(chat => chat.chatId === chatId) ?? null
+    return chats.value.find(chat => chat.chatId === chatId) ?? knownChats.value[chatId] ?? null
   }
 
   return {
