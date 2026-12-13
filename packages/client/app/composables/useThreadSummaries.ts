@@ -272,6 +272,10 @@ const createApi = (state: ThreadSummariesState): UseThreadSummariesResult => ({
   }
 })
 
+// Filtered sidebar views can coexist with Recent (e.g. the mobile drawer).
+// Give each its own snapshots and status overrides without a global cache key.
+export const createThreadSummaries = () => createApi(createState())
+
 export const useThreadSummaries = (projectId: string): UseThreadSummariesResult => {
   const existing = states.get(projectId)
   if (existing) {
