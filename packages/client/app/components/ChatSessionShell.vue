@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { useRoute, useRouter } from '#imports'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { provideThreadActions } from '../composables/useThreadActions'
 import WorkspaceFilesPanel from './WorkspaceFilesPanel.vue'
 import { useChats } from '../composables/useChats'
 import { useChatSession } from '../composables/useChatSession'
@@ -27,6 +28,9 @@ const {
 } = useChats()
 
 const chatId = computed(() => props.chatId?.trim() || null)
+const threadActions = provideThreadActions(computed(() =>
+  chatId.value ? { kind: 'chat', id: chatId.value } : null
+))
 const selectedChat = computed(() => getChat(chatId.value))
 const chatTitle = computed(() => selectedChat.value?.title?.trim() || 'New Chat')
 const session = computed(() =>
@@ -225,7 +229,8 @@ watch(
           :ui="{
             title: 'min-w-0 flex-1',
             left: 'min-w-0 flex-1',
-            right: 'shrink-0'
+            icon: 'hidden sm:block',
+            right: 'shrink-0 gap-0 sm:gap-1.5'
           }"
         >
           <template #title>
@@ -236,7 +241,21 @@ watch(
             </div>
           </template>
           <template #right>
-            <div class="flex items-center gap-1.5 lg:gap-2">
+            <div class="flex items-center sm:gap-1.5 lg:gap-2">
+              <UDropdownMenu
+                v-if="threadActions.length"
+                :key="chatId ?? 'draft'"
+                :items="threadActions"
+                :content="{ align: 'end' }"
+              >
+                <UButton
+                  icon="i-lucide-ellipsis"
+                  color="neutral"
+                  variant="ghost"
+                  aria-label="Thread actions"
+                  square
+                />
+              </UDropdownMenu>
               <ImmersiveWorkspaceLaunch
                 v-if="chatId && selectedChat?.threadId"
                 :workspace="{ kind: 'chat', id: chatId }"
