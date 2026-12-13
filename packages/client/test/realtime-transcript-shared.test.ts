@@ -181,6 +181,32 @@ describe('saved voice history', () => {
     expect(reader.snapshot().hasMore).toBe(false)
   })
 
+  it('finds older calls when the current session has no speech and clears an unsupported projection', async () => {
+    const { reader } = setup(page([]), page([caption(1)]), page([], { coverage: 'unsupported' }))
+    reader.started('empty')
+    await reader.load()
+    expect(reader.snapshot().selected).toBe('empty')
+    await reader.browseSessions()
+    expect(reader.snapshot()).toMatchObject({ selected: 'first', captions: [{ text: 'Again' }] })
+    await reader.load()
+    expect(reader.snapshot()).toMatchObject({ status: 'unsupported', sessionIds: [], captions: [] })
+  })
+
+  it('restarts at the last complete checkpoint when a page breaks the snapshot bound', async () => {
+    const { reader, request } = setup(
+      page([caption(1)], { snapshotEnd: 4 }),
+      page([caption(5)], { nextCursor: 'older' }),
+      page([caption(6)], { snapshotEnd: 10 }),
+      page([caption(5), caption(7)])
+    )
+    await reader.load()
+    await reader.load()
+    expect(reader.snapshot().status).toBe('error')
+    await reader.load()
+    expect(request.mock.calls[3]?.[1]).toEqual({ threadId: 'thread', order: 'position', limit: 100, afterPosition: 3 })
+    expect(reader.snapshot().captions.map(c => c.position)).toEqual([1, 5, 7])
+  })
+
   it('does not treat unsupported stores or missing RPCs as live errors', async () => {
     const { reader, request } = setup(page([], { coverage: 'unsupported' }))
     await reader.load()

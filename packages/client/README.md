@@ -37,6 +37,12 @@ latest two spoken exchange pairs and closes after five seconds of transcript
 inactivity. The avatar stays visible for the session and is viewport-bounded to
 64–88 pixels wide instead of using the source sprite cell size.
 
+Open **Thread actions → Voice history** in a project thread or chat to review
+saved captions. Choose **All sessions** to browse beyond the current call.
+**Load more** continues a snapshot and **Refresh** checks for newly saved
+speech. The panel keeps repeated phrases and never plays audio. Servers
+without `thread/realtime/list` still show live captions in the companion.
+
 The landing screen can also start a dedicated voice companion without opening
 the chat transcript. Codori creates a persistent projectless thread using
 `gpt-5.6-luna` with `xhigh` reasoning, keeps the route on `/`, and presents only
