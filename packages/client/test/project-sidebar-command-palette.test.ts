@@ -4,6 +4,8 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { defineComponent, h, nextTick, reactive, ref } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { resolveSearchHit } from '../app/composables/useThreadSearch'
+import type { ThreadSearchResult } from '../shared/generated/codex-app-server/v2'
 import ProjectSidebar from '../app/components/ProjectSidebar.vue'
 import {
   resolveProjectThreadSummaryKey,
@@ -1842,5 +1844,32 @@ describe('project sidebar inline threads', () => {
     expect(mockRpcRequest).not.toHaveBeenCalled()
     expect(wrapper.text()).not.toContain('Thread 1')
     expect(wrapper.findAll('[data-kind="thread"]')).toHaveLength(0)
+  })
+})
+
+describe('command palette workspace identity', () => {
+  const projects = [
+    makeProject({ projectId: 'a', projectName: 'Docs', projectPath: '/a', projectRoots: ['/common', '/secondary'] }),
+    makeProject({ projectId: 'b', projectName: 'Docs', projectPath: '/common' })
+  ]
+  const row = (projectId: string | null, cwd = '/common') => ({
+    thread: { ...makeThread(1), projectId, cwd }, snippet: 'message'
+  } as unknown as ThreadSearchResult)
+
+  it('prefers a registered ID, recognizes secondary roots and omits ambiguous or unknown hits', () => {
+    expect(resolveSearchHit(row('b'), projects, [])).toMatchObject({
+      route: '/projects/b/threads/thread-1', location: 'Docs · /common'
+    })
+    expect(resolveSearchHit(row(null, '/secondary/'), projects, [])?.route).toBe('/projects/a/threads/thread-1')
+    expect(resolveSearchHit(row(null), projects, [])).toBeNull()
+    expect(resolveSearchHit(row('foreign', '/a'), projects, [])).toBeNull()
+    expect(resolveSearchHit(row(null, '/another'), projects, [])).toBeNull()
+  })
+
+  it('uses an unambiguous chat mapping before legacy root matching', () => {
+    const chat = { chatId: 'chat A', threadId: 'thread-1' } as ChatSessionRecord
+    expect(resolveSearchHit(row(null, '/a'), projects, [chat])?.route).toBe('/chats/chat%20A')
+    expect(resolveSearchHit(row(null), projects, [chat, { ...chat, chatId: 'B' }])).toBeNull()
+    expect(resolveSearchHit(row('b'), projects, [chat])).toBeNull()
   })
 })

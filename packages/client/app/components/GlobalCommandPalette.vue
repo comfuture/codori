@@ -1,11 +1,10 @@
 <script setup lang="ts">
-import type { CommandPaletteGroup } from '@nuxt/ui'
+import type { CommandPaletteGroup, CommandPaletteItem } from '@nuxt/ui'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useChats } from '../composables/useChats'
 import { useCodoriRouter } from '../composables/useCodoriRouter'
 import { useProjects } from '../composables/useProjects'
-import { useRpc } from '../composables/useRpc'
-import { resolveThreadSummaryTitle } from '../composables/useThreadSummaries'
+import { useThreadSearch } from '../composables/useThreadSearch'
 import {
   isEditableShortcutTarget,
   isGlobalCommandPaletteShortcut,
@@ -16,35 +15,13 @@ import {
   resolveProjectDisplayName,
   toChatRoute,
   toChatsRoute,
-  toProjectRoute,
-  toProjectThreadRoute
+  toProjectRoute
 } from '~~/shared/codori'
-import type { ThreadListParams } from '~~/shared/generated/codex-app-server/v2/ThreadListParams'
-import type { ThreadListResponse } from '~~/shared/generated/codex-app-server/v2/ThreadListResponse'
-
-type ThreadSearchResult = {
-  threadId: string
-  title: string
-  updatedAt: number
-  projectId: string
-  projectName: string
-  projectPath: string
-}
-
-const THREAD_SEARCH_MIN_LENGTH = 2
-const THREAD_SEARCH_DEBOUNCE_MS = 250
-const THREAD_SEARCH_CONCURRENCY = 4
-const THREAD_SEARCH_LIMIT_PER_PROJECT = 3
-const THREAD_SEARCH_TOTAL_LIMIT = 10
 
 const open = defineModel<boolean>('open', { default: false })
 const searchTerm = ref('')
 const platform = ref('')
-const threadSearchResults = ref<ThreadSearchResult[]>([])
-const threadSearchLoading = ref(false)
-const threadSearchError = ref<string | null>(null)
 const router = useCodoriRouter()
-const { getClient } = useRpc()
 const {
   chats,
   loaded: chatsLoaded,
@@ -60,8 +37,13 @@ const {
 
 const isMac = computed(() => isMacLikePlatform(platform.value))
 const commandKbds = computed(() => [isMac.value ? 'meta' : 'ctrl', 'K'])
-let threadSearchTimer: ReturnType<typeof setTimeout> | null = null
-let threadSearchSequence = 0
+const query = computed(() => open.value ? searchTerm.value.trim() : '')
+const { hits, loading: threadSearchLoading, error, more, loadMore } = useThreadSearch(
+  query,
+  computed(() => !projectsLoading.value && !chatsLoading.value),
+  projects,
+  chats
+)
 
 const ensurePaletteData = () => {
   if (!chatsLoaded.value) {
@@ -74,7 +56,6 @@ const ensurePaletteData = () => {
 
 const openPalette = () => {
   open.value = true
-  ensurePaletteData()
 }
 
 const closePalette = () => {
@@ -94,11 +75,6 @@ const selectChat = async (chatId: string) => {
 const selectProject = async (projectId: string) => {
   closePalette()
   await router.push(toProjectRoute(projectId))
-}
-
-const selectThread = async (thread: ThreadSearchResult) => {
-  closePalette()
-  await router.push(toProjectThreadRoute(thread.projectId, thread.threadId))
 }
 
 const formatChatTitle = (chat: { chatId: string, title: string | null }) =>
@@ -127,7 +103,8 @@ const chatItems = computed(() => {
     }]
   }
 
-  return chats.value.map(chat => ({
+  const routes = new Set(hits.value.map(hit => hit.route))
+  return chats.value.filter(chat => !routes.has(toChatRoute(chat.chatId))).map(chat => ({
     label: formatChatTitle(chat),
     suffix: formatTimestamp(chat.createdAt),
     icon: 'i-lucide-message-square',
@@ -160,57 +137,34 @@ const projectItems = computed(() => {
   }))
 })
 
-const threadItems = computed(() =>
-  threadSearchResults.value.map(thread => ({
-    label: thread.title,
-    suffix: `${thread.projectName} • ${formatTimestamp(thread.updatedAt)}`,
-    icon: 'i-lucide-message-square-text',
-    onSelect: () => selectThread(thread)
-  }))
-)
-
 const threadSearchGroup = computed<CommandPaletteGroup | null>(() => {
-  const normalizedSearch = searchTerm.value.trim()
-  if (normalizedSearch.length < THREAD_SEARCH_MIN_LENGTH) {
-    return null
-  }
-
-  if (threadSearchLoading.value && !threadSearchResults.value.length) {
-    return {
-      id: 'threads',
-      label: 'Matching Threads',
-      ignoreFilter: true,
-      items: [{
-        label: 'Searching threads...',
-        icon: 'i-lucide-loader-circle',
-        disabled: true
-      }]
+  if (query.value.length < 2) return null
+  const items: CommandPaletteItem[] = hits.value.map(hit => ({
+    label: hit.title,
+    suffix: `${hit.location} • ${formatTimestamp(hit.updatedAt)}`,
+    description: hit.snippet,
+    // Bypass Nuxt UI's highlighted HTML so message excerpts stay plain text.
+    descriptionHtml: '',
+    ui: { itemDescription: 'line-clamp-2 whitespace-normal wrap-anywhere' },
+    icon: 'i-lucide-message-square-text',
+    onSelect: () => {
+      closePalette()
+      void router.push(hit.route)
     }
+  }))
+  if (error.value) {
+    items.push({ label: error.value, icon: 'i-lucide-circle-alert', disabled: true })
   }
-
-  if (threadSearchError.value && !threadSearchResults.value.length) {
-    return {
-      id: 'threads',
-      label: 'Matching Threads',
-      ignoreFilter: true,
-      items: [{
-        label: threadSearchError.value,
-        icon: 'i-lucide-circle-alert',
-        disabled: true
-      }]
-    }
+  if (more.value) {
+    items.push({ label: 'Show more conversations', icon: 'i-lucide-chevron-down', onSelect: loadMore })
+  } else if (!items.length) {
+    items.push({
+      label: threadSearchLoading.value ? 'Searching threads...' : 'No matching conversations',
+      loading: threadSearchLoading.value,
+      disabled: true
+    })
   }
-
-  if (!threadItems.value.length) {
-    return null
-  }
-
-  return {
-    id: 'threads',
-    label: 'Matching Threads',
-    ignoreFilter: true,
-    items: threadItems.value
-  }
+  return { id: 'threads', label: 'Matching Threads', ignoreFilter: true, items }
 })
 
 const groups = computed<CommandPaletteGroup[]>(() => [
@@ -237,138 +191,6 @@ const groups = computed<CommandPaletteGroup[]>(() => [
   }
 ])
 
-const clearThreadSearchTimer = () => {
-  if (threadSearchTimer) {
-    clearTimeout(threadSearchTimer)
-    threadSearchTimer = null
-  }
-}
-
-const runLimited = async <T, R>(
-  items: T[],
-  limit: number,
-  worker: (item: T) => Promise<R>
-) => {
-  const results: R[] = []
-  let nextIndex = 0
-
-  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
-    while (nextIndex < items.length) {
-      const currentIndex = nextIndex
-      nextIndex += 1
-      const item = items[currentIndex]
-      if (item) {
-        results[currentIndex] = await worker(item)
-      }
-    }
-  })
-
-  await Promise.all(workers)
-  return results
-}
-
-const searchProjectThreads = async (
-  project: { projectId: string, projectName?: string, projectPath: string },
-  query: string
-) => {
-  try {
-    const client = getClient(project.projectId)
-    const response = await client.request<ThreadListResponse>('thread/list', {
-      limit: THREAD_SEARCH_LIMIT_PER_PROJECT,
-      sortKey: 'updated_at',
-      cwd: project.projectPath,
-      searchTerm: query
-    } satisfies ThreadListParams)
-
-    return response.data.map(thread => ({
-      threadId: thread.id,
-      title: resolveThreadSummaryTitle(thread),
-      updatedAt: thread.updatedAt,
-      projectId: project.projectId,
-      projectName: resolveProjectDisplayName(project),
-      projectPath: project.projectPath
-    }))
-  } catch {
-    return []
-  }
-}
-
-const waitForProjectsRefresh = async () => {
-  if (projectsLoaded.value || !projectsLoading.value) {
-    return
-  }
-
-  await new Promise<void>((resolve) => {
-    const stop = watch([projectsLoaded, projectsLoading], ([loaded, loading]) => {
-      if (loaded || !loading) {
-        stop()
-        resolve()
-      }
-    })
-  })
-}
-
-const searchThreads = async (query: string) => {
-  const sequence = ++threadSearchSequence
-  threadSearchLoading.value = true
-  threadSearchError.value = null
-
-  try {
-    if (!projectsLoaded.value) {
-      await refreshProjects()
-      await waitForProjectsRefresh()
-    }
-
-    if (sequence !== threadSearchSequence) {
-      return
-    }
-
-    const runningProjects = projects.value.filter(project => project.status === 'running')
-    const results = await runLimited(
-      runningProjects,
-      THREAD_SEARCH_CONCURRENCY,
-      project => searchProjectThreads(project, query)
-    )
-
-    if (sequence !== threadSearchSequence) {
-      return
-    }
-
-    threadSearchResults.value = results
-      .flat()
-      .sort((left, right) => right.updatedAt - left.updatedAt)
-      .slice(0, THREAD_SEARCH_TOTAL_LIMIT)
-  } catch (caughtError) {
-    if (sequence !== threadSearchSequence) {
-      return
-    }
-
-    threadSearchResults.value = []
-    threadSearchError.value = caughtError instanceof Error ? caughtError.message : String(caughtError)
-  } finally {
-    if (sequence === threadSearchSequence) {
-      threadSearchLoading.value = false
-    }
-  }
-}
-
-const scheduleThreadSearch = () => {
-  clearThreadSearchTimer()
-
-  const query = searchTerm.value.trim()
-  if (!open.value || query.length < THREAD_SEARCH_MIN_LENGTH) {
-    threadSearchSequence += 1
-    threadSearchResults.value = []
-    threadSearchError.value = null
-    threadSearchLoading.value = false
-    return
-  }
-
-  threadSearchTimer = setTimeout(() => {
-    void searchThreads(query)
-  }, THREAD_SEARCH_DEBOUNCE_MS)
-}
-
 const onKeydown = (event: KeyboardEvent) => {
   if (
     isEditableShortcutTarget(event.target)
@@ -382,18 +204,9 @@ const onKeydown = (event: KeyboardEvent) => {
 }
 
 watch(open, (nextOpen) => {
-  if (!nextOpen) {
-    searchTerm.value = ''
-    scheduleThreadSearch()
-    return
-  }
-
-  scheduleThreadSearch()
-})
-
-watch(searchTerm, () => {
-  scheduleThreadSearch()
-})
+  if (nextOpen) ensurePaletteData()
+  else searchTerm.value = ''
+}, { immediate: true })
 
 onMounted(() => {
   if (typeof window === 'undefined') {
@@ -405,8 +218,6 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
-  clearThreadSearchTimer()
-
   if (typeof window === 'undefined') {
     return
   }
@@ -418,12 +229,15 @@ onBeforeUnmount(() => {
 <template>
   <UModal
     v-model:open="open"
+    title="Search Codori"
+    description="Find a project, chat or message."
     :ui="{ content: 'p-0 sm:max-w-2xl' }"
   >
     <template #content>
       <UCommandPalette
         v-model:search-term="searchTerm"
         :groups="groups"
+        :fuse="{ resultLimit: Math.max(12, hits.length + 2) }"
         :loading="projectsLoading || chatsLoading || threadSearchLoading"
         placeholder="Search Codori"
         close

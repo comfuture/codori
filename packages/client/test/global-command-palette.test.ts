@@ -143,7 +143,7 @@ const CommandPaletteStub = defineComponent({
               onSelect(new Event('select'))
             }
           }
-        }, `${String(item.label ?? '')} ${String(item.suffix ?? '')}`))
+        }, `${String(item.label ?? '')} ${String(item.suffix ?? '')} ${String(item.description ?? '')}`))
       ])
     ])
   }
@@ -231,6 +231,9 @@ describe('global command palette', () => {
     mockRefreshChats.mockReset().mockResolvedValue(undefined)
     mockStartProject.mockReset().mockResolvedValue(undefined)
     mockGetClient.mockReset().mockImplementation((projectId: string) => ({
+      subscribe: () => () => {},
+      subscribeConnectionState: () => () => {},
+      requestScoped: vi.fn().mockRejectedValue(new Error('Method not found')),
       request: vi.fn().mockResolvedValue({
         data: mockThreadResponses.get(projectId) ?? [],
         nextCursor: null
@@ -439,6 +442,7 @@ describe('global command palette', () => {
     const teamClient = mockGetClient.mock.results.find(result => result.type === 'return')?.value
     expect(teamClient.request).toHaveBeenCalledWith('thread/list', {
       limit: 3,
+      currentAccountOnly: true,
       sortKey: 'updated_at',
       cwd: '/Users/comfuture/Project/team-api',
       searchTerm: 'review'
@@ -492,5 +496,107 @@ describe('global command palette', () => {
     expect(mockStartProject).not.toHaveBeenCalled()
     expect(wrapper.text()).toContain('Matching Threads')
     expect(wrapper.text()).toContain('Codori command palette work')
+  })
+
+  const hit = (id: string, projectId = 'codori') => ({
+    thread: { id, projectId, updatedAt: 1000, name: 'Unrelated title', preview: '' },
+    snippet: `Body <b>${id}</b>`
+  })
+
+  const begin = async (requestScoped: ReturnType<typeof vi.fn>) => {
+    vi.useFakeTimers()
+    mockProjectsLoaded.value = mockChatsLoaded.value = true
+    const subscribe = vi.fn().mockReturnValue(() => {})
+    const subscribeConnectionState = vi.fn().mockReturnValue(() => {})
+    const request = vi.fn()
+    mockGetClient.mockReturnValue({ requestScoped, subscribe, subscribeConnectionState, request })
+    const wrapper = mountPalette()
+    dispatchShortcut({ metaKey: true })
+    await nextTick()
+    const field = wrapper.get('.command-search')
+    await field.setValue('orchid')
+    await vi.advanceTimersByTimeAsync(250)
+    return { wrapper, field, subscribe, subscribeConnectionState, request }
+  }
+
+  it('searches a shared runtime once and replaces provisional rows with ordered final pages', async () => {
+    mockProjects.value[0]!.status = 'running'
+    const first = Promise.withResolvers<unknown>()
+    const rpc = vi.fn().mockReturnValueOnce(first.promise)
+      .mockResolvedValueOnce({ data: [hit('next')], nextCursor: 'opaque' })
+    const { wrapper } = await begin(rpc)
+    expect(mockGetClient).toHaveBeenCalledTimes(1)
+    expect(rpc).toHaveBeenCalledExactlyOnceWith('thread/search/stream',
+      { searchTerm: 'orchid', currentAccountOnly: true, sortKey: 'updated_at', limit: 10 }, expect.anything())
+    rpc.mock.calls[0]![2].onNotification({
+      method: 'thread/search/partial', params: { data: [hit('temporary'), hit('temporary')] }
+    })
+    await nextTick()
+    expect(wrapper.text().match(/temporary/g)).toHaveLength(1)
+    first.resolve({ data: [hit('beta'), hit('alpha', 'team/api')], nextCursor: 'opaque' })
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('temporary')
+    expect(wrapper.text()).toContain('Body <b>beta</b>')
+    expect(wrapper.text().indexOf('beta')).toBeLessThan(wrapper.text().indexOf('alpha'))
+    await wrapper.findAll('button').find(button => button.text().includes('Show more'))!.trigger('click')
+    await flushPromises()
+    expect(rpc.mock.calls[1]![1]).toEqual({ ...rpc.mock.calls[0]![1], cursor: 'opaque' })
+    expect(wrapper.text()).toContain('Body <b>next</b>')
+    expect(wrapper.text()).not.toContain('Show more')
+    await wrapper.findAll('button').find(button => button.text().includes('alpha'))!.trigger('click')
+    expect(mockRouterPush).toHaveBeenCalledWith('/projects/team/api/threads/alpha')
+  })
+
+  it('aborts during debounce and ignores older finals, closed queries and oversized UTF-8 input', async () => {
+    const first = Promise.withResolvers<unknown>()
+    const rpc = vi.fn().mockReturnValueOnce(first.promise)
+      .mockResolvedValueOnce({ data: [hit('valid')], nextCursor: null })
+      .mockReturnValueOnce(new Promise(() => {}))
+    const { wrapper, field } = await begin(rpc)
+    await field.setValue('other')
+    expect(rpc.mock.calls[0]![2].signal.aborted).toBe(true)
+    await vi.advanceTimersByTimeAsync(250)
+    first.resolve({ data: [hit('stale')] })
+    await flushPromises()
+    expect(wrapper.text()).toContain('valid')
+    expect(wrapper.text()).not.toContain('stale')
+    await field.setValue('가'.repeat(22000))
+    await vi.advanceTimersByTimeAsync(300)
+    expect(wrapper.text()).toContain('65,536')
+    await field.setValue('   ')
+    await vi.advanceTimersByTimeAsync(300)
+    expect(rpc).toHaveBeenCalledTimes(2)
+    await field.setValue('closing')
+    await vi.advanceTimersByTimeAsync(250)
+    await wrapper.get('.command-close').trigger('click')
+    expect(rpc.mock.calls[2]![2].signal.aborted).toBe(true)
+  })
+
+  it('keeps ordinary search scoped on legacy servers and never retries backend errors as title matches', async () => {
+    const rpc = vi.fn().mockRejectedValueOnce(new Error('Method not found'))
+      .mockResolvedValueOnce({ data: [hit('legacy')] })
+      .mockRejectedValueOnce(new Error('storage unavailable'))
+    const { wrapper, field, request } = await begin(rpc)
+    expect(rpc.mock.calls[1]!.slice(0, 2)).toEqual(['thread/search', rpc.mock.calls[0]![1]])
+    expect(wrapper.text()).toContain('legacy')
+    await field.setValue('failure')
+    await vi.advanceTimersByTimeAsync(250)
+    expect(wrapper.text()).toContain('Could not search')
+    expect(request).not.toHaveBeenCalled()
+  })
+
+  it.each(['disconnect', 'account'])('invalidates in-flight results on %s', async reason => {
+    const first = Promise.withResolvers<unknown>()
+    const rpc = vi.fn().mockReturnValueOnce(first.promise)
+    const { wrapper, subscribe, subscribeConnectionState } = await begin(rpc)
+    if (reason === 'account') subscribe.mock.calls[0]![0]({ method: 'account/updated' })
+    else {
+      subscribeConnectionState.mock.calls[0]![0]('connected')
+      subscribeConnectionState.mock.calls[0]![0]('disconnected')
+    }
+    first.resolve({ data: [hit('stale')] })
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('stale')
+    expect(wrapper.text()).toContain('Search again')
   })
 })
