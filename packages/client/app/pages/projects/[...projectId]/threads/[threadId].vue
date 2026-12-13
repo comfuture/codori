@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { useRoute, useRouter } from '#imports'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { provideThreadActions } from '../../../../composables/useThreadActions'
 import WorkspaceFilesPanel from '../../../../components/WorkspaceFilesPanel.vue'
 import { useChatSession } from '../../../../composables/useChatSession'
 import { useProjects } from '../../../../composables/useProjects'
@@ -29,6 +30,9 @@ const threadId = computed(() => {
   const value = route.params.threadId
   return typeof value === 'string' ? value : null
 })
+const threadActions = provideThreadActions(computed(() =>
+  projectId.value ? { kind: 'project', id: projectId.value } : null
+))
 const selectedProject = computed(() => getProject(projectId.value))
 const workspaceSessionKey = computed(() =>
   projectId.value ? `project:${projectId.value}` : null
@@ -251,7 +255,8 @@ watch(
           :ui="{
             title: 'min-w-0 flex-1',
             left: 'min-w-0 flex-1',
-            right: 'shrink-0'
+            icon: 'hidden sm:block',
+            right: 'shrink-0 gap-0 sm:gap-1.5'
           }"
         >
           <template #title>
@@ -269,7 +274,21 @@ watch(
             </div>
           </template>
           <template #right>
-            <div class="flex items-center gap-1.5 lg:gap-2">
+            <div class="flex items-center sm:gap-1.5 lg:gap-2">
+              <UDropdownMenu
+                v-if="threadActions.length"
+                :key="projectId ?? 'draft'"
+                :items="threadActions"
+                :content="{ align: 'end' }"
+              >
+                <UButton
+                  icon="i-lucide-ellipsis"
+                  color="neutral"
+                  variant="ghost"
+                  aria-label="Thread actions"
+                  square
+                />
+              </UDropdownMenu>
               <ImmersiveWorkspaceLaunch
                 v-if="projectId && threadId"
                 :workspace="{ kind: 'project', id: projectId }"
