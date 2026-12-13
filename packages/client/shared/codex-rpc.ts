@@ -56,7 +56,17 @@ export type CodexRpcServerRequest = ServerRequest | LegacyCodexRpcServerRequest
 
 type JsonRpcServerRequest = CodexRpcServerRequest
 
+type ScopedNotification = Extract<CodexRpcNotification, {
+  method: 'thread/search/partial' | 'thread/sample/textDelta'
+}>
+
+type ScopedRequestOptions = {
+  signal: AbortSignal
+  onNotification?: (notification: ScopedNotification) => void
+}
+
 type PendingRequest = {
+  onNotification?: ScopedRequestOptions['onNotification']
   resolve: (value: unknown) => void
   reject: (error: unknown) => void
 }
@@ -431,6 +441,37 @@ export class CodexRpcClient {
     return await this.sendRequestNow<T>(method, params)
   }
 
+  // The server correlates partial results and cancellation by (connection, request ID).
+  async requestScoped<T>(
+    method: 'thread/search/stream' | 'thread/search' | 'thread/sample',
+    params: unknown,
+    options: ScopedRequestOptions
+  ) {
+    options.signal.throwIfAborted()
+    const connecting = this.connect()
+    const socket = this.socket
+    await connecting
+    options.signal.throwIfAborted()
+    if (this.socket !== socket) throw new Error('Codex RPC connection changed.')
+
+    const requestId = this.nextRequestId++
+    const abort = () => {
+      const pending = this.pending.get(requestId)
+      if (!pending) return
+      this.pending.delete(requestId)
+      pending.reject(options.signal.reason)
+      if (this.socket === socket && this.isConnected()) {
+        void this.sendRequestNow(`${method}/cancel`, { requestId }).catch(() => {})
+      }
+    }
+    options.signal.addEventListener('abort', abort, { once: true })
+    try {
+      return await this.sendRequestNow<T>(method, params, requestId, options.onNotification)
+    } finally {
+      options.signal.removeEventListener('abort', abort)
+    }
+  }
+
   async reconnect() {
     const socket = this.socket
     if (socket?.readyState === WebSocket.OPEN || socket?.readyState === WebSocket.CONNECTING) {
@@ -507,6 +548,12 @@ export class CodexRpcClient {
       return
     }
 
+    if (payload.method === 'thread/search/partial' || payload.method === 'thread/sample/textDelta') {
+      const id = notificationRequestId(payload)
+      if (id !== null) this.pending.get(id)?.onNotification?.(payload)
+      return
+    }
+
     for (const listener of this.listeners) {
       listener(payload)
     }
@@ -548,9 +595,12 @@ export class CodexRpcClient {
     }
   }
 
-  private async sendRequestNow<T>(method: string, params?: unknown): Promise<T> {
-    const requestId = this.nextRequestId
-    this.nextRequestId += 1
+  private async sendRequestNow<T>(
+    method: string,
+    params?: unknown,
+    requestId = this.nextRequestId++,
+    onNotification?: ScopedRequestOptions['onNotification']
+  ): Promise<T> {
 
     const payload: JsonRpcRequest = {
       id: requestId,
@@ -563,6 +613,7 @@ export class CodexRpcClient {
 
     return await new Promise<T>((resolve, reject) => {
       this.pending.set(requestId, {
+        onNotification,
         resolve: value => resolve(value as T),
         reject
       })
