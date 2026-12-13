@@ -71,6 +71,7 @@ import { useTranscriptHistory } from '../composables/useTranscriptHistory'
 import { provideDeferredToolOutput } from '../composables/useDeferredToolOutput'
 import type { HistorySnapshot } from '~~/shared/thread-history'
 import { useChatAttachments, type DraftAttachment } from '../composables/useChatAttachments'
+import { usePromptPrediction } from '../composables/usePromptPrediction'
 import { useComposerHighlights } from '../composables/useComposerHighlights'
 import { useChatGoalWorkflow } from '../composables/useChatGoalWorkflow'
 import { useChatPlanWorkflow } from '../composables/useChatPlanWorkflow'
@@ -318,6 +319,7 @@ const getRuntimeClient = () => {
 }
 provideDeferredToolOutput(getRuntimeClient)
 const {
+  composing,
   onCompositionStart,
   onCompositionEnd,
   shouldSubmit
@@ -1514,9 +1516,9 @@ const createLiveStreamState = (
 const subscribeThreadNotifications = (threadId: string, liveStream: LiveStream) => {
   const client = getRuntimeClient()
   liveStream.unsubscribe = client.subscribe((notification) => {
-    // The generated name can arrive after turn completion. Its workspace-wide
-    // subscription survives the live turn and applies this event exactly once.
-    if (notification.method === 'thread/name/updated') {
+    // Names and predictions can arrive after completion. The workspace subscription
+    // owns them so they never enter the next live turn’s notification buffer.
+    if (notification.method === 'thread/name/updated' || notification.method === 'thread/prediction/updated') {
       return
     }
 
@@ -4529,6 +4531,36 @@ const respondToPendingRequest = (payload: { requestId: string | number, response
   }
 }
 
+const prediction = usePromptPrediction({
+  threadId: activeThreadId,
+  route: () => router.currentRoute.value.fullPath,
+  blocked: () =>
+    input.value !== ''
+    || attachments.value.length > 0
+    || composing.value
+    || isComposerDisabled.value
+    || Boolean(composerError.value)
+    || sendMessageLocked.value
+    || slashDropdownOpen.value
+    || skillAutocompleteOpen.value
+    || mentionAutocompleteOpen.value
+    || promptControlsPopoverOpen.value
+    || threadQueueMutating.value
+    || threadQueueSubmissions.value.length > 0
+    || Boolean(threadQueueError.value)
+    || Boolean(activeAsyncQuestion.value)
+    || asyncQuestionSubmitting.value
+    || isPlanImplementationPromptOpen.value,
+  waitForQueue: async () => {
+    if (threadQueueLoading.value) await threadQueue.refresh()
+  },
+  applyDraft: (text) => {
+    applyDraftTextState(text)
+    void focusPromptAt(text.length)
+  }
+})
+const { supported: predictionSupported, optedIn: predictionOptedIn, suggestion } = prediction
+
 const onPromptKeydown = (event: KeyboardEvent) => {
   if (mentionAutocompleteOpen.value) {
     if (event.key === 'ArrowDown') {
@@ -4613,6 +4645,7 @@ const onPromptKeydown = (event: KeyboardEvent) => {
   }
 
   if (!slashDropdownOpen.value) {
+    prediction.handleKeydown(event)
     return
   }
 
@@ -4727,6 +4760,7 @@ const ensureRuntimeSubscriptions = () => {
       }
     }
     threadQueue.handleNotification(notification)
+    prediction.handleNotification(notification)
     if (notification.method === 'thread/name/updated') {
       applyActiveThreadTitleNotification(notification, {
         activeThreadId: activeThreadId.value,
@@ -4742,6 +4776,7 @@ const ensureRuntimeSubscriptions = () => {
   })
   let realtimeVoiceRpcWasDisconnected = false
   releaseRealtimeVoiceConnectionStateSubscription = client.subscribeConnectionState((connectionState) => {
+    prediction.setConnection(connectionState === 'connected' ? client : null)
     threadQueue.handleConnectionState(connectionState)
     if (connectionState === 'disconnected') {
       realtimeVoiceRpcWasDisconnected = true
@@ -4883,6 +4918,7 @@ onMounted(() => {
 onBeforeUnmount(() => {
   loadVersion.value++
   history.reset()
+  prediction.setConnection(null)
   threadQueue.dispose()
   if (realtimeVoiceSessionKind.value === 'preview'
     && ownsRealtimeVoiceSession.value) {
@@ -5844,15 +5880,17 @@ watch(
             v-model="input"
             v-model:files="promptFiles"
             accept="image/*"
-            :placeholder="composerPlaceholder"
+            :placeholder="suggestion ? '' : composerPlaceholder"
+            aria-label="Message Codex"
             :error="submitError"
             :disabled="isComposerDisabled"
             :spellcheck="false"
             :ui="{
               root: '@container px-2 pt-2 pb-2 md:px-2.5',
               header: 'min-w-0 border-b border-default/60 pb-1',
-              footer: 'min-w-0',
-              base: 'cd-composer min-h-15 px-2 pt-1 pb-1.5 text-base md:text-sm'
+              footer: 'min-w-0 flex-col',
+              body: suggestion ? 'grid grid-cols-[minmax(0,1fr)]' : '',
+              base: 'cd-composer col-start-1 row-start-1 min-h-15 px-2 pt-1 pb-1.5 text-base md:text-sm'
             }"
             autoresize
             @submit.prevent="sendMessage"
@@ -6022,6 +6060,15 @@ watch(
               </div>
             </template>
 
+            <div
+              v-if="suggestion"
+              role="status"
+              class="pointer-events-none col-start-1 row-start-1 line-clamp-3 min-w-0 whitespace-pre-wrap px-2 pt-1 text-base text-muted [overflow-wrap:anywhere] md:text-sm"
+            >
+              <span class="sr-only">Suggested prompt. Tab to accept, Escape to dismiss. </span>
+              {{ suggestion }}
+            </div>
+
             <template #files>
               <UChatAttachment
                 v-for="attachment in attachments"
@@ -6037,6 +6084,29 @@ watch(
             </template>
 
             <template #footer="{ open }">
+              <div
+                v-if="suggestion"
+                class="flex w-full items-center gap-1"
+              >
+                <UButton
+                  type="button"
+                  size="sm"
+                  variant="soft"
+                  icon="i-lucide-corner-down-left"
+                  label="Use suggestion"
+                  aria-keyshortcuts="Tab"
+                  @click="prediction.accept"
+                />
+                <UButton
+                  type="button"
+                  size="sm"
+                  color="neutral"
+                  variant="ghost"
+                  label="Dismiss"
+                  aria-keyshortcuts="Escape"
+                  @click="prediction.dismiss"
+                />
+              </div>
               <div class="grid w-full min-w-0 grid-cols-[auto_minmax(0,1fr)_auto_auto] items-center gap-0.5 @lg:gap-1.5">
                 <div
                   role="group"
@@ -6227,6 +6297,13 @@ watch(
                             </span>
                           </div>
                         </div>
+
+                        <USwitch
+                          v-if="predictionSupported"
+                          v-model="predictionOptedIn"
+                          label="Suggest next prompts"
+                          description="Request a suggestion after each completed turn in this session."
+                        />
                       </div>
                     </template>
                   </UPopover>
