@@ -4,6 +4,7 @@ type JsonRpcError = {
   data?: unknown
 }
 
+import { structuredProviderError } from './model-provider'
 import type { InitializeResponse } from './generated/codex-app-server/InitializeResponse'
 import type { ServerRequest } from './generated/codex-app-server/ServerRequest'
 import type { ServerNotification } from './generated/codex-app-server/ServerNotification'
@@ -496,7 +497,8 @@ export class CodexRpcClient {
       this.pending.delete(payload.id)
 
       if (payload.error) {
-        pending.reject(Object.assign(new Error(payload.error.message), { code: payload.error.code }))
+        const { data, code, message } = payload.error
+        pending.reject(Object.assign(new Error(structuredProviderError(data) ?? message), { code }))
         return
       }
 

@@ -108,6 +108,29 @@ describe('Codex RPC payload parsing', () => {
     expect(states).toEqual(['idle', 'connecting', 'disconnected'])
   })
 
+  it('keeps structured provider failures actionable without forwarding raw diagnostics', async () => {
+    const client = new CodexRpcClient('ws://example.test')
+    const rpc = client as unknown as {
+      pending: Map<number, { reject: (error: Error) => void }>
+      handleMessage: (raw: string) => Promise<void>
+    }
+    const reject = vi.fn()
+    rpc.pending.set(1, { reject })
+    await rpc.handleMessage(JSON.stringify({
+      id: 1,
+      error: {
+        code: -32600,
+        message: 'private-config',
+        data: { type: 'modelProviderNotConfigured', modelProvider: 'private-id' }
+      }
+    }))
+    expect(reject).toHaveBeenCalledWith(expect.objectContaining({
+      code: -32600,
+      message: 'The model provider is unavailable on this host.'
+    }))
+    expect(reject.mock.calls[0]?.[0]).not.toHaveProperty('data')
+  })
+
   it('publishes connection changes until the lifecycle subscriber leaves', () => {
     const client = new CodexRpcClient('ws://example.test')
     const states: string[] = []
