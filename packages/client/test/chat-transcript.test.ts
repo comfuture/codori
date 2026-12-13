@@ -1291,6 +1291,33 @@ describe('paged transcript reconciliation', () => {
     expect(result[1]).toBe(active)
   })
 
+  it('recovers a completed question when the pending draft already has the full text', () => {
+    const item = asAgentMessageItem({
+      id: 'question', text: 'Which size?', delivery: 'async',
+      questions: [{ title: 'Which size?', options: ['Small', 'Large'] }]
+    })
+    const snapshot = threadToMessages({
+      historyMode: 'paginated',
+      turns: [makeTurn({ id: 'turn', status: 'completed', error: null, items: [item] })]
+    })
+    const draft = upsertStreamingMessage([], row(item.id, item.text, true))
+    for (const before of [draft, [row(item.id, 'Which', true)]]) {
+      const [recovered] = reconcileHistoryMessages(before, draft, snapshot)
+      expect(recovered).toMatchObject({
+        turnId: 'turn', delivery: 'async', questions: item.questions,
+        parts: [{ type: 'text', text: item.text, state: 'done' }]
+      })
+      expect(recovered?.pending).toBeFalsy()
+    }
+  })
+
+  it('keeps a longer live draft when the snapshot covers only its prefix', () => {
+    const before = [row('answer', 'Hello', true)]
+    const current = upsertStreamingMessage(before, row('answer', 'Hello world', true))
+    const snapshot = itemToMessages(asAgentMessageItem({ id: 'answer', text: 'Hello' }))
+    expect(reconcileHistoryMessages(before, current, snapshot)[0]).toBe(current[0])
+  })
+
   it('combines recovered and in-flight text once, giving redaction and live completions precedence', () => {
     const before = [row('item', 'A', true)]
     const current = [row('item', 'AC', true)]
