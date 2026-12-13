@@ -9,6 +9,7 @@ import {
   findLatestCompletedPlanTurnId,
   findLatestPlanTurnId,
   groupTranscriptMessages,
+  findSourceRow,
   hasAssistantTextMessageWithText,
   hasAssistantTextMessageWithTextInLatestTurn,
   itemToMessages,
@@ -1354,4 +1355,15 @@ describe('paged transcript reconciliation', () => {
       type: TOOL_GROUP_PART, data: { messages }
     })
   })
+})
+
+it('locates an exact source in a grouped row without matching the same ID in another turn', () => {
+  const members = ['one', 'two'].map(id => ({
+    id, turnId: 'turn', role: 'system', parts: [{
+      type: ITEM_PART, data: { kind: 'command_execution', item: { id, status: 'completed' } }
+    }]
+  })) as ChatMessage[]
+  const rows = groupTranscriptMessages([...members, ...itemToMessages(asAgentMessageItem({ id: 'answer', text: 'ok' }))])
+  expect(findSourceRow(rows, { turnId: 'turn', itemId: 'two' })?.id).toContain('tool-group')
+  expect(findSourceRow(rows, { turnId: 'other', itemId: 'two' })).toBeUndefined()
 })

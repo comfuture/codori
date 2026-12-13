@@ -1,3 +1,4 @@
+import { splitOccurrence } from '../app/utils/thread-find'
 import { describe, expect, it } from 'vitest'
 import {
   CHAT_SCROLL_BOTTOM_THRESHOLD_PX,
@@ -166,4 +167,13 @@ describe('loading earlier turns', () => {
     restoreChatScrollAnchor(viewport, { height: 900, scrollTop: 50, offset: 0, id: 'old' })
     expect(viewport.scrollTop).toBe(350)
   })
+})
+
+it('splits literal UTF-16 ranges after emoji without interpreting markup', () => {
+  const hit = {
+    turnId: 'a', itemId: 'b', turnCursor: 'cursor',
+    snippet: '🙂한글.*[x]<br>', snippetMatchRange: { start: 2, end: 9 }
+  }
+  expect(splitOccurrence(hit)).toEqual({ before: '🙂', match: '한글.*[x]', after: '<br>' })
+  expect(splitOccurrence({ ...hit, snippetMatchRange: { start: -1, end: 9 } })).toBeNull()
 })
