@@ -176,6 +176,7 @@ export type ChatPart =
 export type ChatMessage = {
   id: string
   turnId?: string
+  branchable?: boolean
   redacted?: boolean
   role: 'user' | 'assistant' | 'system'
   pending?: boolean
@@ -924,8 +925,7 @@ const turnHasAgentMessageWithReviewOutput = (turn: Pick<Turn, 'items'>, reviewOu
 // Item-only source reads carry no turn status. Keep this projection independent
 // from the session's completed turns, prompt state and branch eligibility.
 export const turnItemsToMessages = (
-  turn: Pick<Turn, 'id' | 'items'> & Partial<Pick<Turn, 'status'>>,
-  includeTurnId = true
+  turn: Pick<Turn, 'id' | 'items'> & Partial<Pick<Turn, 'status'>>
 ) =>
   turn.items.flatMap((item) => {
     if (item.type === 'userMessage' && shouldHideReviewBootstrapUserMessage(item, turn)) {
@@ -945,13 +945,18 @@ export const turnItemsToMessages = (
             : 'completed')
         : undefined
     })
-    return includeTurnId
-      ? messages.map(message => ({ ...message, turnId: turn.id }))
-      : messages
+    return messages.map(message => ({ ...message, turnId: turn.id }))
   })
 
+export const markBranchPoint = (messages: ChatMessage[], turnId: string, status?: string | null) => {
+  if (!turnId || !status || !['completed', 'interrupted', 'failed'].includes(status)) return messages
+  const prompt = messages.find(message => message.turnId === turnId && message.role === 'user')
+  if (!prompt || prompt.pending || !prompt.parts.length) return messages
+  return messages.map(message => message === prompt ? { ...message, branchable: true } : message)
+}
+
 export const threadToMessages = (thread: Pick<Thread, 'turns' | 'historyMode'>) =>
-  thread.turns.flatMap(turn => turnItemsToMessages(turn, thread.historyMode === 'paginated'))
+  thread.turns.flatMap(turn => markBranchPoint(turnItemsToMessages(turn), turn.id, turn.status))
 
 // IDs from live notifications may arrive before their turn is persisted.
 // Keep existing instances on overlap, including optimistic messages and deltas.

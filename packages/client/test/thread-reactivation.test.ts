@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
-import { createThreadDestination } from '../app/utils/thread-destination'
+import { branchThread } from '../app/utils/branch-thread'
+import { createThreadDestination, supportsNewThreads } from '../app/utils/thread-destination'
 import type { ThreadStartResponse } from '../shared/generated/codex-app-server/v2/ThreadStartResponse'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
@@ -586,7 +587,7 @@ describe('events received while opening a thread', () => {
 describe('separate thread destinations', () => {
   const fixture = () => {
     let chat = { chatId: 'new', chatPath: '/new', threadId: null as string | null }
-    const child = { id: 'child', cwd: '/new', projectId: null, ephemeral: false }
+    const child = { id: 'child', forkedFromId: 'parent', cwd: '/new', projectId: null, ephemeral: false }
     const create = vi.fn(async () => ({ thread: child, cwd: child.cwd }) as ThreadStartResponse)
     const request = vi.fn().mockResolvedValue({ thread: child })
     const options = {
@@ -604,7 +605,7 @@ describe('separate thread destinations', () => {
       report: vi.fn()
     }
     const input = {
-      source: { kind: 'chat' as const, id: 'old' }, sourceId: 'parent', cwd: '/old',
+      kind: 'branch' as const, source: { kind: 'chat' as const, id: 'old' }, sourceId: 'parent', cwd: '/old',
       create, current: () => true, afterCreate: vi.fn()
     }
     return { options, input, run: createThreadDestination(options).run }
@@ -657,5 +658,27 @@ describe('separate thread destinations', () => {
     expect(options.navigate).not.toHaveBeenCalled()
     await options.report.mock.calls[0]![1].open()
     expect(options.navigate).toHaveBeenCalledWith('/chats/new')
+  })
+})
+
+describe('bounded forks', () => {
+  it.each(['through', 'before'] as const)('forks %s B without resuming a goal or starting a turn', async boundary => {
+    const request = vi.fn()
+    await branchThread('parent', 'B', boundary)({
+      projectId: 'p', cwd: '/p', assertCurrent: vi.fn(),
+      client: { request, connect: vi.fn(), getInitializeResponse: vi.fn() }
+    })
+    expect(request.mock.calls).toEqual([['thread/fork', {
+      threadId: 'parent',
+      ...(boundary === 'through' ? { lastTurnId: 'B' } : { beforeTurnId: 'B' }),
+      ephemeral: false, excludeTurns: true, deferGoalContinuation: true
+    }]])
+  })
+
+  it('checks the connected runtime instead of falling back to an unbounded fork', () => {
+    expect(supportsNewThreads('codex/0.176.0')).toBe(false)
+    expect(supportsNewThreads('unknown (fixture/0.178.0)')).toBe(false)
+    expect(supportsNewThreads('Codex Desktop/0.177.4 (fixture)')).toBe(true)
+    expect(supportsNewThreads('@codori/client/0.178.0')).toBe(true)
   })
 })

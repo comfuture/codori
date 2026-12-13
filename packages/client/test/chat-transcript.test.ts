@@ -751,6 +751,7 @@ describe('chat transcript stability', () => {
       })]
     }))).toEqual<ChatMessage[]>([{
       id: 'turn-1-review-started',
+      turnId: 'turn-1',
       role: 'system',
       parts: [{
         type: 'data-thread-event',
@@ -761,6 +762,8 @@ describe('chat transcript stability', () => {
       }]
     }, {
       id: 'user-2',
+      turnId: 'turn-1',
+      branchable: true,
       role: 'user',
       parts: [{
         type: 'text',
@@ -793,6 +796,7 @@ describe('chat transcript stability', () => {
       })]
     }))).toEqual<ChatMessage[]>([{
       id: 'review-1-review-completed',
+      turnId: 'turn-1',
       role: 'system',
       parts: [{
         type: 'data-thread-event',
@@ -802,6 +806,7 @@ describe('chat transcript stability', () => {
       }]
     }, {
       id: 'agent-review-1',
+      turnId: 'turn-1',
       role: 'assistant',
       parts: [{
         type: 'text',
@@ -952,6 +957,7 @@ describe('chat transcript stability', () => {
       })]
     }))).toEqual<ChatMessage[]>([{
       id: 'search-1',
+      turnId: 'turn-1',
       role: 'system',
       pending: true,
       parts: [{
@@ -970,6 +976,7 @@ describe('chat transcript stability', () => {
       }]
     }, {
       id: 'search-2',
+      turnId: 'turn-2',
       role: 'system',
       pending: false,
       parts: [{
@@ -1370,6 +1377,23 @@ describe('paged transcript reconciliation', () => {
     expect(groupTranscriptMessages([...messages, row('answer')])[0]?.parts[0]).toMatchObject({
       type: TOOL_GROUP_PART, data: { messages }
     })
+  })
+})
+
+describe('branch boundaries', () => {
+  it.each(['legacy', 'paginated'] as const)('retains one real prompt per finished %s turn across pages', historyMode => {
+    const turn = (id: string, status: Turn['status']) => makeTurn({
+      id, status, error: null,
+      items: ['prompt', 'steer'].map(suffix => ({
+        type: 'userMessage', id: id + suffix, clientId: null,
+        content: [{ type: 'text', text: suffix, text_elements: [] }]
+      }))
+    })
+    const older = threadToMessages({ historyMode, turns: [turn('A', 'completed'), turn('B', 'completed')] })
+    const latest = threadToMessages({ historyMode, turns: [turn('C', 'inProgress')] })
+    const rows = groupTranscriptMessages(prependHistoryMessages(latest, older, latest[0]!.id))
+    expect(rows.filter(row => row.branchable).map(row => [row.id, row.turnId]))
+      .toEqual([['Aprompt', 'A'], ['Bprompt', 'B']])
   })
 })
 
