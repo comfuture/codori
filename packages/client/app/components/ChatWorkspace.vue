@@ -68,6 +68,10 @@ import {
   shouldAttemptThreadReactivationSync,
   type ThreadReactivationReason
 } from '../utils/thread-reactivation'
+import ThreadFind from './ThreadFind.vue'
+import { isTranscriptFind } from '../utils/thread-find'
+import { useThreadAction } from '../composables/useThreadActions'
+import type { ThreadSearchOccurrence, ThreadSearchOccurrencesParams, ThreadSearchOccurrencesResponse } from '~~/shared/generated/codex-app-server/v2'
 import { useTranscriptHistory } from '../composables/useTranscriptHistory'
 import { provideDeferredToolOutput } from '../composables/useDeferredToolOutput'
 import type { HistorySnapshot } from '~~/shared/thread-history'
@@ -132,7 +136,7 @@ import {
   eventToMessage,
   findLatestCompletedPlanTurnId,
   findLatestPlanTurnId,
-  groupTranscriptMessages,
+  findSourceRow,
   hasAssistantTextMessageWithTextInLatestTurn,
   isSubagentActiveStatus,
   itemToMessages,
@@ -779,9 +783,9 @@ const showQueuePromptAction = computed(() =>
     || threadQueueSubmissions.value.length > 0
   )
 )
-const displayMessages = computed(() => groupTranscriptMessages(messages.value))
+
 const showAwaitingAssistantIndicator = computed(() =>
-  awaitingAssistantOutput.value
+  awaitingAssistantOutput.value && !sourcePage.value
   && !hasVisibleAssistantOutputAfterLatestUserMessage(displayMessages.value)
 )
 const chatMessagesStatus = computed(() =>
@@ -2621,7 +2625,43 @@ const history = useTranscriptHistory({
   pinned: pinnedToBottom,
   discoverEarlierSubagents: subagentPanelsController.discoverEarlierSubagents
 })
-const { cursor: historyCursor, loading: loadingHistory, error: historyError } = history
+const {
+  cursor: historyCursor, loading: loadingHistory, error: historyError,
+  rows: displayMessages, sourcePage, selectedId: selectedSourceId
+} = history
+const findOpen = ref(false)
+const findPanel = ref<InstanceType<typeof ThreadFind>>()
+const findUnsupported = ref(false)
+const canFind = () => Boolean(activeThreadId.value && history.paginated.value !== false && !findUnsupported.value)
+const openFind = () => {
+  findOpen.value = true
+  requestAnimationFrame(() => findPanel.value?.focus())
+}
+useThreadAction(workspaceScope, {
+  id: 'find', label: 'Find in thread', icon: 'i-lucide-search', onSelect: openFind,
+  visible: () => Boolean(activeThreadId.value), disabled: () => !canFind()
+})
+const searchOccurrences = (params: ThreadSearchOccurrencesParams) =>
+  getRuntimeClient().request<ThreadSearchOccurrencesResponse>('thread/searchOccurrences', params)
+const isVisibleHit = (hit: ThreadSearchOccurrence) => {
+  const row = findSourceRow(displayMessages.value, hit)
+  if (!row || row.redacted || row.questions?.length || row.role === 'system') return false
+  const match = hit.snippet.slice(hit.snippetMatchRange.start, hit.snippetMatchRange.end)
+  return row.parts.some(part => part.type === 'text' && part.text.toLowerCase().includes(match.toLowerCase()))
+}
+const handleFindShortcut = (event: KeyboardEvent) => {
+  const viewport = scrollViewport.value
+  if (!canFind() || !viewport || !isTranscriptFind(event, viewport)) return
+  event.preventDefault()
+  openFind()
+}
+onMounted(() => document.addEventListener('keydown', handleFindShortcut))
+onBeforeUnmount(() => document.removeEventListener('keydown', handleFindShortcut))
+watch([activeThreadId, routeThreadId, workspaceId], () => {
+  findOpen.value = false
+  findUnsupported.value = false
+  history.leaveSource()
+}, { flush: 'sync' })
 
 const isBusy = computed(() =>
   isWorkflowBusy.value
@@ -2823,7 +2863,7 @@ const updatePinnedState = () => {
   }
 
   const currentMetrics = readChatScrollMetrics(viewport)
-  pinnedToBottom.value = resolveChatScrollPinnedState({
+  pinnedToBottom.value = !selectedSourceId.value && resolveChatScrollPinnedState({
     current: currentMetrics,
     previous: lastScrollMetrics,
     wasPinned: pinnedToBottom.value
@@ -2835,7 +2875,7 @@ const onTranscriptScroll = () => {
   const previous = lastScrollMetrics
   history.releaseOnScroll()
   updatePinnedState()
-  if (!historyError.value && lastScrollMetrics && shouldLoadEarlier(lastScrollMetrics, previous)) {
+  if (!selectedSourceId.value && !historyError.value && lastScrollMetrics && shouldLoadEarlier(lastScrollMetrics, previous)) {
     void history.loadEarlier()
   }
 }
@@ -2854,8 +2894,22 @@ const scrollToBottom = (behavior: ScrollBehavior = 'auto') => {
   lastScrollMetrics = readChatScrollMetrics(viewport)
 }
 
+const clearFind = () => {
+  const selected = selectedSourceId.value
+  history.leaveSource()
+  if (selected) {
+    pinnedToBottom.value = true
+    void scheduleScrollToBottom()
+  }
+}
+const closeFind = () => {
+  findOpen.value = false
+  clearFind()
+  scrollViewport.value?.focus({ preventScroll: true })
+}
 const jumpToChatBottom = () => {
-  scrollToBottom('smooth')
+  if (findOpen.value || selectedSourceId.value) closeFind()
+  else scrollToBottom('smooth')
 }
 
 const ensureChatSession = async () => {
@@ -3603,6 +3657,7 @@ const applyItemStartedNotification = (notification: CodexRpcNotification) => {
     for (const nextMessage of itemToMessages(params.item)) {
       reconcilePendingUserMessage({
         ...nextMessage,
+        turnId: notificationTurnId(notification) ?? undefined,
         pending: false
       }, params.item.clientId)
     }
@@ -3637,6 +3692,7 @@ const applyItemCompletedNotification = (notification: CodexRpcNotification) => {
   })) {
     const confirmedMessage = {
       ...nextMessage,
+      turnId: notificationTurnId(notification) ?? undefined,
       pending: false
     }
     if (params.item.type === 'userMessage') {
@@ -5262,8 +5318,22 @@ watch(
 
 <template>
   <section class="relative flex h-full min-h-0 flex-col bg-default">
+    <ThreadFind
+      v-if="findOpen && activeThreadId"
+      ref="findPanel"
+      :thread-id="activeThreadId"
+      :search="searchOccurrences"
+      :reveal="history.revealSource"
+      :visible="isVisibleHit"
+      @unsupported="findUnsupported = true"
+      @clear="clearFind"
+      @close="closeFind"
+    />
     <div
       ref="scrollViewport"
+      tabindex="-1"
+      aria-label="Conversation"
+      role="region"
       class="min-h-0 flex-1 overflow-y-auto"
       @scroll="onTranscriptScroll"
     >
@@ -5358,7 +5428,7 @@ watch(
         class="min-h-full"
       >
         <div
-          v-if="historyCursor || historyError"
+          v-if="!sourcePage && (historyCursor || historyError)"
           class="flex flex-col items-center gap-1 py-2"
         >
           <span
@@ -5405,6 +5475,7 @@ watch(
           <template #content="{ message }">
             <MessageContent
               :message="message as ChatMessage"
+              :class="{ 'rounded-md ring-2 ring-primary/60 ring-offset-4 ring-offset-default': message.id === selectedSourceId }"
               :project-id="workspaceKind === 'project' ? workspaceId : undefined"
               :workspace="{ kind: workspaceKind, id: workspaceId }"
               :workspace-root-path="selectedProject?.projectPath ?? null"

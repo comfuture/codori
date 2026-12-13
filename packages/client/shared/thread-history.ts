@@ -73,14 +73,16 @@ const readTurnItems = async (client: ThreadHistoryClient, threadId: string, turn
 export const readTurnWindow = async (
   client: ThreadHistoryClient,
   threadId: string,
-  cursor?: string | null
+  cursor?: string | null,
+  sortDirection: 'asc' | 'desc' = 'desc'
 ): Promise<TurnWindow> => {
   const list = (itemsView: 'summary' | 'full') =>
     client.request<ThreadTurnsListResponse>('thread/turns/list', {
-      threadId, ...(cursor ? { cursor } : {}), limit: turnLimit, sortDirection: 'desc', itemsView
+      threadId, ...(cursor ? { cursor } : {}), limit: turnLimit, sortDirection, itemsView
     })
   const page = await list('summary')
-  const turns: Turn[] = [...new Map(page.data.map(turn => [turn.id, turn])).values()].reverse()
+  const turns: Turn[] = [...new Map(page.data.map(turn => [turn.id, turn])).values()]
+  if (sortDirection === 'desc') turns.reverse()
   try {
     for (let offset = 0; offset < turns.length; offset += itemConcurrency) {
       const batch = turns.slice(offset, offset + itemConcurrency)
@@ -93,9 +95,34 @@ export const readTurnWindow = async (
     if (!isUnsupportedHistoryMethod(error)) throw error
     // Older stores support turn pagination without scoped item reads.
     const fallback = await list('full')
-    return { turns: fallback.data.slice().reverse(), nextCursor: fallback.nextCursor || null }
+    return { turns: sortDirection === 'desc' ? fallback.data.slice().reverse() : fallback.data, nextCursor: fallback.nextCursor || null }
   }
   return { turns, nextCursor: page.nextCursor || null }
+}
+
+// There is no turn ID to cursor RPC. Probe only summary pages, starting at
+// each end, then hydrate at most one matching window. Never synthesize a cursor.
+export const findTurnWindow = async (
+  client: ThreadHistoryClient,
+  threadId: string,
+  turnId: string,
+  current: () => boolean
+) => {
+  for (const sortDirection of ['desc', 'asc'] as const) {
+    let cursor: string | null = null
+    for (let i = 0; i < 3 && current(); i++) {
+      const page: ThreadTurnsListResponse = await client.request('thread/turns/list', {
+        threadId, ...(cursor ? { cursor } : {}), limit: turnLimit, sortDirection, itemsView: 'summary'
+      })
+      if (!current()) return null
+      if (page.data.some(turn => turn.id === turnId)) {
+        return readTurnWindow(client, threadId, cursor, sortDirection)
+      }
+      if (!page.nextCursor || page.nextCursor === cursor) return null
+      cursor = page.nextCursor
+    }
+  }
+  return null
 }
 
 export const readThreadHistory = async (

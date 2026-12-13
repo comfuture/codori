@@ -342,6 +342,16 @@ export const groupTranscriptMessages = (messages: ChatMessage[]): ChatMessage[] 
   return grouped
 }
 
+export type TranscriptSource = { turnId: string, itemId?: string | null, turnCursor?: string | null }
+
+export const findSourceRow = (rows: ChatMessage[], source: TranscriptSource) => {
+  const matches = (message: ChatMessage) =>
+    message.turnId === source.turnId && (!source.itemId || source.itemId === message.id)
+  return rows.find(row => matches(row) || row.parts.some(part =>
+    part.type === TOOL_GROUP_PART && part.data.messages.some(matches)
+  ))
+}
+
 export const asAgentMessageItem = (input: {
   id: string
   text: string
