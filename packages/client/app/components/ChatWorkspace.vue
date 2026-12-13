@@ -5466,6 +5466,7 @@ watch(
         v-else
         ref="transcriptContentRef"
         class="min-h-full"
+        :class="{ 'pb-16': selectedSourceId }"
       >
         <div
           v-if="!sourcePage && (historyCursor || historyError)"
