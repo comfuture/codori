@@ -49,6 +49,7 @@ export type ChatSession = ReturnType<typeof createPromptCatalog> & {
   status: Ref<ChatStatus>
   error: Ref<string | null>
   activeThreadId: Ref<string | null>
+  loadedThreadId: Ref<string | null>
   threadTitle: Ref<string | null>
   pendingThreadId: Ref<string | null>
   autoRedirectThreadId: Ref<string | null>
@@ -91,6 +92,7 @@ const createSession = (): ChatSession => {
     status: ref('ready') as Ref<ChatStatus>,
     error: ref(null) as Ref<string | null>,
     activeThreadId: ref(null) as Ref<string | null>,
+    loadedThreadId: ref<string | null>(null),
     threadTitle: ref(null) as Ref<string | null>,
     pendingThreadId: ref(null) as Ref<string | null>,
     autoRedirectThreadId: ref(null) as Ref<string | null>,
