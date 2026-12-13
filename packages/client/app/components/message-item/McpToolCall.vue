@@ -1,9 +1,12 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import type { McpToolCallItem } from '~~/shared/codex-chat'
+import SavedToolOutput from './SavedToolOutput.vue'
+import type { DeferredOutput } from '~~/shared/thread-history'
 import { useChatToolState } from './use-chat-tool-state'
 
 const props = defineProps<{
+  deferredOutput?: DeferredOutput
   item: McpToolCallItem
   progressMessages?: string[]
 }>()
@@ -74,6 +77,11 @@ const { open, isLoading, isStreaming } = useChatToolState(() => props.item.statu
         </p>
         <pre class="overflow-x-auto text-xs leading-6 text-toned">{{ formatPrettyJson(item.result) }}</pre>
       </div>
+      <SavedToolOutput
+        v-else-if="open && deferredOutput && item.status === 'completed'"
+        :source="deferredOutput"
+        type="mcpToolCall"
+      />
 
       <UAlert
         v-if="item.error?.message"

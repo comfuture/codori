@@ -15,9 +15,12 @@ const open = ref(false)
 
 const childItemParts = computed(() =>
   props.part.data.messages.flatMap(message =>
-    message.parts.filter((part): part is Extract<ChatPart, { type: typeof ITEM_PART }> =>
-      part.type === ITEM_PART
-    )
+    message.parts
+      .filter(part => part.type === ITEM_PART)
+      .map(part => ({
+        key: JSON.stringify([message.turnId, part.data.kind, part.data.item.id]),
+        part
+      }))
   )
 )
 </script>
@@ -35,9 +38,9 @@ const childItemParts = computed(() =>
   >
     <div class="space-y-3">
       <MessagePartItem
-        v-for="childPart in childItemParts"
-        :key="childPart.data.item.id"
-        :part="childPart"
+        v-for="child in childItemParts"
+        :key="child.key"
+        :part="child.part"
       />
     </div>
   </UChatTool>

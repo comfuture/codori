@@ -344,7 +344,7 @@ const statusFromProtocol = (status: string): ToolItemPresentationStatus => {
   return 'completed'
 }
 
-const boundedToolText = (text: string, maximumCharacters: number) => {
+export const boundedToolText = (text: string, maximumCharacters: number) => {
   const normalized = text.trim()
   if (normalized.length <= maximumCharacters) {
     return {

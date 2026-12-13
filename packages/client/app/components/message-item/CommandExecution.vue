@@ -2,9 +2,12 @@
 import { computed } from 'vue'
 import type { CommandExecutionItem } from '~~/shared/codex-chat'
 import AnsiOutput from './AnsiOutput.vue'
+import SavedToolOutput from './SavedToolOutput.vue'
+import type { DeferredOutput } from '~~/shared/thread-history'
 import { useChatToolState } from './use-chat-tool-state'
 
 const props = defineProps<{
+  deferredOutput?: DeferredOutput
   item: CommandExecutionItem
 }>()
 
@@ -49,11 +52,16 @@ const { open, isLoading, isStreaming } = useChatToolState(() => props.item.statu
         v-if="output"
         :text="output"
       />
+      <SavedToolOutput
+        v-else-if="open && deferredOutput && item.status === 'completed'"
+        :source="deferredOutput"
+        type="commandExecution"
+      />
       <p
         v-else
         class="text-xs text-muted"
       >
-        Waiting for output.
+        {{ isLoading ? 'Waiting for output.' : 'No output.' }}
       </p>
       <p
         v-if="exitSummary"
