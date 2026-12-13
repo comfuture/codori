@@ -15,7 +15,14 @@ import type { ThreadSource } from "./ThreadSource";
 import type { ThreadStartSource } from "./ThreadStartSource";
 import type { TurnEnvironmentParams } from "./TurnEnvironmentParams";
 
-export type ThreadStartParams = { model?: string | null, modelProvider?: string | null,
+export type ThreadStartParams = {
+/**
+ * Select MCP with true or native web search with false.
+ * If Apps is unavailable or managed settings require standalone search,
+ * Core uses native routing, including its existing hosted fallback.
+ * Omit to use existing routing.
+ */
+useSearchMcp?: boolean | null, model?: string | null, modelProvider?: string | null,
 /**
  * Allow a provider with an authoritative static model catalog to replace an unavailable
  * requested model with its default.
@@ -33,7 +40,11 @@ approvalsReviewer?: ApprovalsReviewer | null, sandbox?: SandboxMode | null,
 /**
  * Named profile id for this thread. Cannot be combined with `sandbox`.
  */
-permissions?: string | null, config?: { [key in string]?: JsonValue } | null, serviceName?: string | null, baseInstructions?: string | null, developerInstructions?: string | null, personality?: Personality | null,
+permissions?: string | null, config?: { [key in string]?: JsonValue } | null, serviceName?: string | null, baseInstructions?: string | null, developerInstructions?: string | null,
+/**
+ * @deprecated `friendly` and `pragmatic` no longer select a style.
+ */
+personality?: Personality | null,
 /**
  * @deprecated Ignored. Use Ultra reasoning effort for proactive multi-agent behavior.
  */
@@ -52,12 +63,22 @@ threadSource?: ThreadSource | null,
  */
 projectId?: string | null,
 /**
+ * Initial Daybreak choice for this persistent thread. Omitted or null
+ * leaves it unset. This does not select a turn's `cyberAccessProgram`
+ * or grant access. Not supported for ephemeral threads.
+ */
+daybreakEnabled?: boolean | null,
+/**
+ * False opts this new root out of Daybreak propagation unless managed policy
+ * requires it. Omitted, null, or true uses the configured enrollment rule.
+ */
+daybreakProgramPropagationEnrolled?: boolean | null,
+/**
  * Optional sticky environments for this thread.
  *
  * Omitted selects the default environment when environment access is
  * enabled. Empty disables environment access for turns that do not
- * provide a turn override. Non-empty selects the first environment as the
- * current turn environment.
+ * provide a turn override. Only a sole selection is the default.
  */
 environments?: Array<TurnEnvironmentParams> | null, dynamicTools?: Array<DynamicToolSpec> | null,
 /**

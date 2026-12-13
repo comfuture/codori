@@ -189,6 +189,7 @@ export const useThreadQueue = (options: UseThreadQueueOptions) => {
     const optimisticId = `optimistic:${clientUserMessageId}`
     const input = buildTextThreadQueueInput(text)
     submissions.value = [...previous, {
+      responsesapiClientMetadata: null,
       id: optimisticId,
       input,
       clientUserMessageId

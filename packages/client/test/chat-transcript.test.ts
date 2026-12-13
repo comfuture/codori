@@ -29,6 +29,8 @@ import {
 const makeTurn = (input: Pick<Turn, 'id' | 'items' | 'status' | 'error'> & Partial<Pick<Turn, 'startedAt' | 'completedAt' | 'durationMs'>>): Turn => ({
   id: input.id,
   items: input.items,
+  clientTurnId: null,
+  rootTurnId: null,
   itemsView: 'full',
   status: input.status,
   error: input.error,
@@ -43,6 +45,8 @@ const makeThread = (input: Pick<Thread, 'id' | 'preview' | 'cwd' | 'createdAt' |
   model: null,
   reasoningEffort: null,
   originator: null,
+  attachedToThreadId: null,
+  daybreakProgramPropagationEnrolled: null,
   daybreakEnabled: null,
   extra: null,
   sessionId: input.id,
@@ -98,6 +102,27 @@ describe('chat transcript stability', () => {
     expect(JSON.stringify(message)).not.toContain('must-not-render')
     expect(itemToMessages({ type: 'functionCallOutput', id: 'string', name: 'check', namespace: null, output: 'OK' })[0]?.parts)
       .toEqual([{ type: 'text', text: 'OK', state: 'done' }])
+  })
+
+  it('retains file references without treating opaque IDs as preview URLs or local paths', () => {
+    const [user] = itemToMessages({
+      type: 'userMessage', id: 'input', clientId: null,
+      content: [{ type: 'image', fileId: 'file-1' }, { type: 'audio', fileId: 'file-2' }]
+    })
+    const [tool] = itemToMessages({
+      type: 'functionCallOutput', id: 'output', namespace: null, name: 'media',
+      output: [{ type: 'input_image', file_id: 'file-1' }, { type: 'input_audio', file_id: 'file-2' }]
+    })
+    for (const message of [user, tool]) {
+      expect(message?.parts).toMatchObject([
+        { type: 'attachment', attachment: { kind: 'image', fileId: 'file-1' } },
+        { type: 'attachment', attachment: { kind: 'audio', fileId: 'file-2' } }
+      ])
+      for (const part of message!.parts) {
+        expect(part).not.toHaveProperty('attachment.url')
+        expect(part).not.toHaveProperty('attachment.localPath')
+      }
+    }
   })
 
   it('preserves asynchronous agent-message delivery for rendering', () => {
@@ -1031,6 +1056,8 @@ describe('chat transcript stability', () => {
       server: 'filesystem',
       tool: 'read_file',
       arguments: { path: '/tmp/demo.txt' },
+      environmentId: null,
+      mcpAppUi: null,
       appContext: null,
       pluginId: null,
       readOnlyHint: null,

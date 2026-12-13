@@ -22,6 +22,8 @@ const makeTurn = (id: string, status: Turn['status']): Turn => ({
   id,
   status,
   items: [],
+  clientTurnId: null,
+  rootTurnId: null,
   itemsView: 'full',
   error: null,
   startedAt: null,

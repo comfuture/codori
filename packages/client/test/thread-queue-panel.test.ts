@@ -11,10 +11,12 @@ describe('ThreadQueuePanel', () => {
       props: {
         submissions: [{
           id: 'one',
+          responsesapiClientMetadata: null,
           clientUserMessageId: 'client-one',
           input: buildTextThreadQueueInput('first')
         }, {
           id: 'two',
+          responsesapiClientMetadata: null,
           clientUserMessageId: 'client-two',
           input: buildTextThreadQueueInput('second')
         }],
@@ -38,14 +40,17 @@ describe('ThreadQueuePanel', () => {
       props: {
         submissions: [{
           id: 'text',
+          responsesapiClientMetadata: null,
           clientUserMessageId: 'client-text',
           input: buildTextThreadQueueInput('editable')
         }, {
           id: 'image',
+          responsesapiClientMetadata: null,
           clientUserMessageId: 'client-image',
           input: [{ type: 'localImage', path: '/tmp/image.png' }]
         }, {
           id: 'text-element',
+          responsesapiClientMetadata: null,
           clientUserMessageId: 'client-text-element',
           input: [{
             type: 'text',

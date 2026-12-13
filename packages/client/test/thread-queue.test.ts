@@ -12,6 +12,7 @@ import type { ThreadQueueListResponse } from '../shared/generated/codex-app-serv
 
 const queued = (id: string, text: string): QueuedSubmission => ({
   id,
+  responsesapiClientMetadata: null,
   clientUserMessageId: `client-${id}`,
   input: buildTextThreadQueueInput(text)
 })

@@ -159,6 +159,8 @@ describe('Codex RPC payload parsing', () => {
         turn: {
           id: 'turn-1',
           items: [],
+          clientTurnId: null,
+          rootTurnId: null,
           itemsView: 'full',
           status: 'completed',
           error: null,
