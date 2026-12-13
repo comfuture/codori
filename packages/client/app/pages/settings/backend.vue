@@ -13,10 +13,11 @@ definePageMeta({
         Backend
       </h2>
       <p class="mt-2 max-w-2xl text-sm leading-6 text-muted">
-        Inspect the app-server backend Codori selected for this browser session.
+        Manage the default model provider and inspect your app-server connection.
       </p>
     </header>
 
+    <ModelProviderSettings />
     <RuntimeBackendSettings />
   </section>
 </template>
