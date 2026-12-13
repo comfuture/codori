@@ -110,7 +110,7 @@ const ButtonStub = defineComponent({
   emits: ['click'],
   setup(props, { attrs, emit, slots }) {
     const ariaLabel = () =>
-      String(attrs['aria-label'] ?? props.ariaLabel ?? props.label ?? '')
+      String(attrs['aria-label'] ?? (props.ariaLabel || props.label) ?? '')
 
     return () => h('button', {
       type: 'button',
@@ -368,6 +368,17 @@ const mountSidebar = (props: Record<string, unknown> = {}) => {
     props,
     global: {
       stubs: {
+        UModal: defineComponent({
+          props: ['title', 'description'],
+          setup: (props, { slots }) => () => h('div', [props.title, props.description, slots.body?.()])
+        }),
+        UFormField: { template: '<div><slot /></div>' },
+        UInput: {
+          props: ['modelValue'],
+          template: `<input :value="modelValue" @input="$emit('update:modelValue', $event.target.value)">`
+        },
+        UIcon: true,
+        USeparator: true,
         UTooltip: TooltipStub,
         UButton: ButtonStub,
         UKbd: KbdStub,
@@ -668,6 +679,206 @@ describe('project sidebar inline threads', () => {
     await waitForSidebar()
     expect(wrapper.find('[aria-label="Mark as read"]').exists()).toBe(true)
     expect(mockRpcRequest.mock.calls.filter(([method]) => method === 'thread/readState/update')).toHaveLength(1)
+  })
+
+  describe('server sections', () => {
+    const section = { id: 'review', name: 'Review', appearance: { icon: 'book', color: 'blue' } }
+    const member = (index: number) => ({ ...makeThread(index), section })
+    const catalog = { data: [section], nextCursor: null }
+    const labels = (wrapper: ReturnType<typeof mountSidebar>) =>
+      wrapper.findAll('[data-kind="thread"]').map(row => row.attributes('data-label'))
+    const click = async (wrapper: ReturnType<typeof mountSidebar>, label: string) => {
+      await wrapper.get(`button[aria-label="${label}"]`).trigger('click')
+      await waitForSidebar()
+    }
+
+    it('pages server sections and project members independently, retaining live row state through reorder and reconnect', async () => {
+      let order = [4, 3, 2, 1, 5, 6]
+      mockRoute.params.threadId = 'thread-4'
+      mockRpcRequest.mockImplementation(async (method, params) => {
+        if (method === 'threadSection/list') return params.cursor
+          ? catalog
+          : { data: [{ ...section, id: 'other', name: 'Other' }], nextCursor: 'sections-2' }
+        if (params.sectionId === undefined) return makeThreadListResponse(1)
+        return {
+          data: params.cursor
+            ? [member(order[4]!), member(order[5]!), { ...member(99), projectId: 'other' }]
+            : order.slice(0, 5).map(member),
+          nextCursor: params.cursor ? null : 'members-2',
+          readStates: { 'thread-4': { firstUnread: { type: 'threadStart' }, revision: 'one' } }
+        }
+      })
+      const wrapper = mountSidebar()
+      await waitForSidebar()
+      await click(wrapper, 'Sections')
+      expect(mockRpcRequest.mock.calls.filter(([method]) => method === 'threadSection/list')).toEqual([
+        ['threadSection/list', { limit: 50 }],
+        ['threadSection/list', { cursor: 'sections-2', limit: 50 }]
+      ])
+      await click(wrapper, 'Review')
+      expect(labels(wrapper)).toEqual(order.slice(0, 5).map(index => member(index).name))
+      await wrapper.get('[data-kind="more"]').trigger('click')
+      await waitForSidebar()
+      expect(mockRpcRequest).toHaveBeenLastCalledWith('thread/list', {
+        sectionId: 'review', projectId: 'codori', cursor: 'members-2', limit: 5,
+        sourceKinds: INLINE_THREAD_SOURCE_KINDS, sortKey: 'section_position', sortDirection: 'asc'
+      })
+      expect(labels(wrapper)).toEqual(order.map(index => member(index).name))
+      expect(wrapper.find('[data-kind="more"]').exists()).toBe(false)
+      // The desktop sidebar can refresh Recent while the mobile drawer is open.
+      useThreadSummaries(resolveProjectThreadSummaryKey('codori')).setThreads([])
+      emitRpcNotification({
+        method: 'thread/status/changed',
+        params: { threadId: 'thread-4', status: { type: 'active', activeFlags: ['waitingOnApproval'] } }
+      })
+      await waitForSidebar()
+      const active = wrapper.get('[data-kind="thread"][data-active="true"]')
+      expect(active.attributes('href')).toBe('/projects/codori/threads/thread-4')
+      expect(active.find('[aria-label="Mark as read"]').exists()).toBe(true)
+      expect(active.get('[role="status"]').text()).toContain('waiting for approval')
+      expect(labels(wrapper)).toEqual(order.map(index => member(index).name))
+
+      const delayed = createDeferred<unknown>()
+      mockRpcRequest.mockReturnValueOnce(delayed.promise)
+      const event = { method: 'thread/section/changed', params: { threadId: 'thread-6', sectionId: 'review' } } as const
+      emitRpcNotification(event)
+      order = [6, 4, 3, 2, 1, 5]
+      emitRpcNotification(event)
+      emitRpcNotification({
+        method: 'thread/readState/changed',
+        params: { threadId: 'thread-4', readState: { revision: 'two', firstUnread: null } }
+      })
+      emitRpcNotification({
+        method: 'thread/status/changed',
+        params: { threadId: 'thread-4', status: { type: 'active', activeFlags: [] } }
+      })
+      await waitForSidebar()
+      delayed.resolve({ data: [member(99)], nextCursor: null })
+      await waitForSidebar()
+      expect(labels(wrapper)).toEqual(order.map(index => member(index).name))
+      expect(wrapper.find('[aria-label="Mark as unread"]').exists()).toBe(true)
+      expect(wrapper.find('[role="status"]').exists()).toBe(true)
+      const connection = mockRpcConnectionSubscribe.mock.calls[0]![0]
+      connection('disconnected')
+      order = [1, 2, 3, 4, 5, 6]
+      connection('connected')
+      await waitForSidebar()
+      expect(labels(wrapper)).toEqual(order.map(index => member(index).name))
+      await click(wrapper, 'Recent')
+      expect(labels(wrapper)).toEqual(['Thread 1'])
+      expect(mockRpcRequest.mock.calls.at(-1)?.[1]).not.toHaveProperty('sectionId')
+    })
+
+    it('moves before a member, appends, clears membership and filters explicitly unsectioned rows', async () => {
+      let assigned = true
+      mockRpcRequest.mockImplementation(async (method, params) => {
+        if (method === 'threadSection/list') return catalog
+        if (method === 'thread/section/move') {
+          assigned = params.sectionId !== null
+          return {}
+        }
+        return {
+          data: params.sectionId === null
+            ? [{ ...makeThread(2), section: null }]
+            : [member(1), ...(assigned ? [member(2)] : [])],
+          nextCursor: null
+        }
+      })
+      const wrapper = mountSidebar()
+      await waitForSidebar()
+      await click(wrapper, 'Sections')
+      await click(wrapper, 'Review')
+      for (const action of ['Move before Thread 1', 'Move to end', 'Remove from section']) {
+        await click(wrapper, 'Move Thread 2 to section')
+        await click(wrapper, action)
+      }
+      expect(labels(wrapper)).toEqual(['Thread 1'])
+      await click(wrapper, 'Sections')
+      await click(wrapper, 'Unsectioned')
+      expect(mockRpcRequest).toHaveBeenLastCalledWith('thread/list', expect.objectContaining({
+        sectionId: null, projectId: 'codori', sortKey: 'updated_at', sortDirection: 'desc'
+      }))
+      await click(wrapper, 'Move Thread 2 to section')
+      await click(wrapper, 'Review')
+      expect(mockRpcRequest.mock.calls.filter(([method]) => method === 'thread/section/move').map(([, params]) => params)).toEqual([
+        { threadId: 'thread-2', sectionId: 'review', beforeThreadId: 'thread-1' },
+        { threadId: 'thread-2', sectionId: 'review' },
+        { threadId: 'thread-2', sectionId: null },
+        { threadId: 'thread-2', sectionId: 'review' }
+      ])
+      expect(mockRouterPush).not.toHaveBeenCalled()
+    })
+
+    it('creates and renames by server ID without sending appearance or project settings', async () => {
+      mockRpcRequest.mockImplementation(async method =>
+        method === 'threadSection/list' ? catalog : makeThreadListResponse(1)
+      )
+      const wrapper = mountSidebar()
+      await waitForSidebar()
+      await click(wrapper, 'Sections')
+      await click(wrapper, 'New section')
+      await wrapper.get('input').setValue('  Ideas  ')
+      await wrapper.get('form').trigger('submit')
+      await waitForSidebar()
+      expect(mockRpcRequest).toHaveBeenCalledWith('threadSection/create', { name: 'Ideas' })
+      await click(wrapper, 'Rename Review')
+      await wrapper.get('input').setValue('Discuss')
+      await wrapper.get('form').trigger('submit')
+      await waitForSidebar()
+      expect(mockRpcRequest).toHaveBeenCalledWith('threadSection/update', { name: 'Discuss', sectionId: 'review' })
+    })
+
+    it('requires server-wide confirmation and refreshes after rejection without touching threads', async () => {
+      let exists = true
+      mockRpcRequest.mockImplementation(async (method) => {
+        if (method === 'threadSection/list') return exists ? catalog : { data: [], nextCursor: null }
+        if (method === 'threadSection/delete') throw new Error('Section not empty')
+        return { data: [member(1)], nextCursor: null }
+      })
+      const wrapper = mountSidebar()
+      await waitForSidebar()
+      await click(wrapper, 'Sections')
+      await click(wrapper, 'Review')
+      await click(wrapper, 'Sections')
+      await click(wrapper, 'Delete Review')
+      expect(wrapper.text()).toContain('every project on this server')
+      expect(wrapper.text()).toContain('stay in their original projects')
+      await click(wrapper, 'Cancel')
+      expect(mockRpcRequest).not.toHaveBeenCalledWith('threadSection/delete', expect.anything())
+      await click(wrapper, 'Delete Review')
+      await click(wrapper, 'Delete section')
+      expect(wrapper.get('[role="alert"]').text()).toContain('remaining members across projects')
+      const methods = mockRpcRequest.mock.calls.map(([method]) => method)
+      expect(methods.slice(-3)).toEqual(['threadSection/delete', 'threadSection/list', 'thread/list'])
+      expect(mockRpcRequest).toHaveBeenCalledWith('threadSection/delete', { sectionId: 'review' })
+      expect(new Set(methods)).toEqual(new Set(['thread/list', 'threadSection/list', 'threadSection/delete']))
+      exists = false
+      window.dispatchEvent(new Event('focus'))
+      await waitForSidebar()
+      expect(wrapper.find('[aria-label="Delete Review"]').exists()).toBe(false)
+      expect(wrapper.find('[aria-label="Unsectioned"]').exists()).toBe(true)
+      expect(mockRpcRequest.mock.calls.at(-1)?.[1]).not.toHaveProperty('sectionId')
+    })
+
+    it('keeps Recent usable on unsupported stores and ignores stale catalogs across project changes', async () => {
+      mockRpcRequest.mockResolvedValue(makeThreadListResponse(1))
+      const wrapper = mountSidebar()
+      await waitForSidebar()
+      mockRpcRequest.mockRejectedValueOnce(new Error('Unknown method'))
+      await click(wrapper, 'Sections')
+      expect(wrapper.get('[role="alert"]').text()).toContain('Sections unavailable')
+      await click(wrapper, 'Recent')
+      expect(labels(wrapper)).toEqual(['Thread 1'])
+      const delayed = createDeferred<unknown>()
+      mockRpcRequest.mockReturnValueOnce(delayed.promise)
+      await click(wrapper, 'Sections')
+      mockRoute.params.projectId = 'other'
+      await waitForSidebar()
+      delayed.resolve(catalog)
+      await waitForSidebar()
+      expect(wrapper.text()).not.toContain('Review')
+      expect(labels(wrapper)).toEqual([])
+    })
   })
 
   it('renders selected project threads inline without project status dots', async () => {
