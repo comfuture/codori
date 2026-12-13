@@ -10,6 +10,8 @@ import {
   watch
 } from 'vue'
 import LocalFileViewerModal from './LocalFileViewerModal.vue'
+import ThreadLibraryDrawer from './ThreadLibraryDrawer.vue'
+import { useThreadLibrary } from '../composables/useThreadLibrary'
 import GoalDrawer from './GoalDrawer.vue'
 import MessageContent from './MessageContent.vue'
 import PlanTaskListPanel from './PlanTaskListPanel.vue'
@@ -2663,6 +2665,25 @@ watch([activeThreadId, routeThreadId, workspaceId], () => {
   history.leaveSource()
 }, { flush: 'sync' })
 
+const libraryConnected = ref(false)
+const libraryThreadId = computed(() => {
+  const id = activeThreadId.value
+  return id && id === session.loadedThreadId.value && id === routeThreadId.value && workspaceId.value && libraryConnected.value
+    ? id
+    : null
+})
+const { panel: libraryPanel, memory, readMemory, close: closeLibrary } = useThreadLibrary(
+  workspaceScope, libraryThreadId, getRuntimeClient
+)
+useThreadAction(workspaceScope, {
+  id: 'thread-memory',
+  label: 'Thread memory',
+  icon: 'i-lucide-brain',
+  disabled: () => !libraryThreadId.value,
+  onSelect: readMemory
+})
+
+
 const isBusy = computed(() =>
   isWorkflowBusy.value
   || reviewStartPending.value
@@ -3021,6 +3042,7 @@ let lifecycleVersion = 0
 const syncThreadSnapshot = (response: HistorySnapshot, before: ChatMessage[], version: number) => {
   const { thread } = response
   if (thread.id !== activeThreadId.value) throw new Error('Codex returned history for a different thread.')
+  session.loadedThreadId.value = thread.status.type === 'notLoaded' ? null : thread.id
   history.sync(response, before)
   if (pinnedToBottom.value) void scheduleScrollToBottom('auto')
   threadTitle.value = resolveThreadSummaryTitle(thread)
@@ -3053,6 +3075,7 @@ const hydrateThread = async (threadId: string) => {
     loadVersion.value = requestVersion
     const previousTier = promptCatalog.matchesThread(threadId) ? selectedServiceTier.value : null
     promptCatalog.reset()
+    session.loadedThreadId.value = null
     if (activeThreadId.value !== threadId) {
       history.reset()
       clearLiveStream()
@@ -3362,6 +3385,7 @@ const resetDraftThread = () => {
   clearLiveStream()
   session.pendingLiveStream = null
   activeThreadId.value = null
+  session.loadedThreadId.value = null
   threadTitle.value = null
   pendingThreadId.value = null
   autoRedirectThreadId.value = null
@@ -3418,6 +3442,7 @@ const ensureThread = async () => {
   promptCatalog.bindStartedThread(threadSelection(response.thread, response, selectedServiceTier.value))
   activeThreadId.value = response.thread.id
   permissionProfile.value = response.activePermissionProfile?.id ?? null
+  session.loadedThreadId.value = response.thread.id
   refreshWorkspaceGitBranchesInBackground('thread/start')
   moveDraftCollaborationModeToThread(response.thread.id)
   threadTitle.value = resolveThreadSummaryTitle(response.thread)
@@ -4651,8 +4676,13 @@ const ensureRuntimeSubscriptions = () => {
   releaseRealtimeVoiceConnectionStateSubscription?.()
   releaseServerRequestHandler = client.setServerRequestHandler(handleServerRequest)
   releaseRuntimeNotificationSubscription = client.subscribe((notification) => {
+    if (notification.method === 'account/updated') closeLibrary()
     const lifecycleThreadId = notificationThreadId(notification)
     if (lifecycleThreadId && lifecycleThreadId === activeThreadId.value) {
+      if (notification.method === 'thread/closed'
+        || (notification.method === 'thread/status/changed' && notification.params.status.type === 'notLoaded')) {
+        session.loadedThreadId.value = null
+      }
       if (notification.method === 'turn/started') {
         asyncQuestions.turnStarted(notificationTurnId(notification))
         rememberThreadLastTurnStatus(lifecycleThreadId, 'inProgress')
@@ -4680,6 +4710,7 @@ const ensureRuntimeSubscriptions = () => {
   let realtimeVoiceRpcWasDisconnected = false
   releaseRealtimeVoiceConnectionStateSubscription = client.subscribeConnectionState((connectionState) => {
     prediction.setConnection(connectionState === 'connected' ? client : null)
+    libraryConnected.value = connectionState === 'connected'
     threadQueue.handleConnectionState(connectionState)
     if (connectionState === 'disconnected') {
       realtimeVoiceRpcWasDisconnected = true
@@ -6299,6 +6330,12 @@ watch(
     }"
   />
 
+  <ThreadLibraryDrawer
+    v-if="libraryPanel"
+    :memory="memory"
+    @close="closeLibrary"
+    @refresh="readMemory"
+  />
   <LocalFileViewerModal />
 
   <ReviewStartDrawer
