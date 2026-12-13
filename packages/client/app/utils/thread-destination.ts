@@ -1,4 +1,5 @@
 import { ref } from 'vue'
+import { areThreadWorkspacePathsEqual } from './codex-thread-discovery'
 import { toChatRoute, toProjectThreadRoute, type ChatSessionRecord } from '~~/shared/codori'
 import type { RpcWorkspace } from '~~/shared/workspace'
 import type { Thread, ThreadReadResponse, ThreadStartResponse } from '~~/shared/generated/codex-app-server/v2'
@@ -30,6 +31,7 @@ type DestinationOptions = {
 
 type DestinationRequest = {
   source: RpcWorkspace
+  kind: 'branch' | 'plan'
   sourceId: string
   cwd: string
   current: () => boolean
@@ -40,7 +42,7 @@ type DestinationRequest = {
 // Boundary fields are silently ignored on old servers. Check the connected
 // runtime, never the CLI version recorded when a historical thread was made.
 export const supportsNewThreads = (agent?: string) => {
-  const version = agent?.match(/^[^/]+\/(\d+)\.(\d+)\.(\d+)(?:\s|$)/)
+  const version = agent?.match(/^[^ ]+(?: [^/]+)?\/(\d+)\.(\d+)\.(\d+)(?:\s|$)/)
   return Boolean(version && (Number(version[1]) > 0 || Number(version[2]) > 177
     || (Number(version[2]) === 177 && Number(version[3]) >= 4)))
 }
@@ -86,8 +88,10 @@ export const createThreadDestination = (options: DestinationOptions) => {
       const route = projectId ? toProjectThreadRoute(projectId, threadId) : toChatRoute(workspace.id)
       const verifyAndLink = async () => {
         const { thread } = await client.request<ThreadReadResponse>('thread/read', { threadId, includeTurns: false })
-        if (thread.id !== threadId || thread.ephemeral || thread.attachedToThreadId || thread.parentThreadId
-          || thread.projectId !== projectId || thread.cwd !== result.cwd || (!projectId && thread.cwd !== cwd)) {
+        const expectedFork = request.kind === 'branch' ? sourceId : null
+        if (thread.forkedFromId !== expectedFork || thread.id !== threadId || thread.ephemeral || thread.attachedToThreadId || thread.parentThreadId
+          || thread.projectId !== projectId || !areThreadWorkspacePathsEqual(thread.cwd, result.cwd)
+          || (!projectId && !areThreadWorkspacePathsEqual(thread.cwd, cwd))) {
           throw new Error('Could not verify the new thread’s workspace.')
         }
         if (projectId) {

@@ -1135,6 +1135,29 @@ describe('project sidebar inline threads', () => {
     expect(mockGetClient).toHaveBeenCalledWith('other')
   })
 
+  it('keeps an active parent and a separate idle fork in the project list', async () => {
+    mockRpcRequest.mockResolvedValue(makeThreadListResponse(0))
+    const wrapper = mountSidebar({ collapsed: false })
+    await waitForSidebar()
+    for (const id of ['parent', 'fork']) {
+      emitRpcNotification({
+        method: 'thread/started',
+        params: {
+          thread: {
+            id, projectId: 'codori', cwd: '/repo/codori', updatedAt: 2000,
+            preview: 'Same preview', name: null, forkedFromId: id === 'fork' ? 'parent' : null,
+            status: id === 'parent' ? { type: 'active', activeFlags: [] } : { type: 'idle' }
+          }
+        }
+      } as unknown as CodexRpcNotification)
+    }
+    await waitForSidebar()
+    const parent = wrapper.get('[data-to="/projects/codori/threads/parent"]')
+    expect(parent.get('[role="status"]').attributes('aria-label')).toBe('Thread running')
+    expect(wrapper.get('[data-to="/projects/codori/threads/fork"]').text()).toContain('Same preview')
+    expect(mockRouterPush).not.toHaveBeenCalled()
+  })
+
   it('adds a matching thread/started notification and renders its active status without navigating', async () => {
     mockRpcRequest.mockResolvedValue(makeThreadListResponse(0))
     const wrapper = mountSidebar({ collapsed: false })

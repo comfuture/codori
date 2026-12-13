@@ -1,5 +1,8 @@
 <script setup lang="ts">
 import { useRouter, useRuntimeConfig } from '#imports'
+import { useToast } from '@nuxt/ui/composables'
+import { branchThread } from '../utils/branch-thread'
+import { createThreadDestination, supportsNewThreads } from '../utils/thread-destination'
 import { $fetch } from 'ofetch'
 import {
   computed,
@@ -143,6 +146,7 @@ import {
   findLatestCompletedPlanTurnId,
   findLatestPlanTurnId,
   findSourceRow,
+  markBranchPoint,
   hasAssistantTextMessageWithTextInLatestTurn,
   isSubagentActiveStatus,
   itemToMessages,
@@ -308,6 +312,7 @@ const {
 const {
   loaded: chatsLoaded,
   refreshChats,
+  fetchChat,
   getChat,
   createChat,
   renameChat,
@@ -776,7 +781,8 @@ const showThreadQueuePanel = computed(() =>
   )
 )
 const isComposerDisabled = computed(() =>
-  (!hasValidPromptControlSelection.value && !canLoadDraftPromptControls.value)
+  Boolean(routeThreadId.value && routeThreadId.value !== activeThreadId.value)
+  || (!hasValidPromptControlSelection.value && !canLoadDraftPromptControls.value)
   || isUploading.value
   || interruptRequested.value
   || hasPendingRequest.value
@@ -1271,11 +1277,8 @@ const skillAutocompleteEmptyState = computed(() => {
   return null
 })
 
-const buildThreadResumeParams = (threadId: string): ThreadResumeParams => ({
-  threadId,
-  cwd: selectedProject.value?.projectPath ?? null,
-  approvalPolicy: 'never'
-})
+// Resume the server's saved workspace and permissions, including fork settings.
+const buildThreadResumeParams = (threadId: string): ThreadResumeParams => ({ threadId })
 
 const loadPromptControls = async (options?: { force?: boolean }) => {
   const threadId = routeThreadId.value ?? activeThreadId.value
@@ -2828,8 +2831,6 @@ const submitTurnStart = async (input: {
     threadId: liveStream.threadId,
     clientUserMessageId: optimisticMessageId,
     input: buildTurnStartInput(text, uploadedAttachments, additionalInput),
-    cwd: selectedProject.value?.projectPath ?? null,
-    approvalPolicy: 'never',
     collaborationMode,
     ...buildTurnOverrides(selectedModel.value, selectedEffort.value, selectedServiceTier.value)
   } satisfies TurnStartParams)
@@ -3124,7 +3125,7 @@ const hydrateThread = async (threadId: string) => {
 
     try {
       await ensureProjectRuntime()
-      if (loadVersion.value !== requestVersion) return
+      if (disposed || loadVersion.value !== requestVersion) return
       const client = getRuntimeClient()
       activeThreadId.value = threadId
       const version = lifecycleVersion
@@ -3156,7 +3157,7 @@ const hydrateThread = async (threadId: string) => {
         },
         async ({ resumeResponse, response }) => {
           if (
-            loadVersion.value !== requestVersion
+            disposed || loadVersion.value !== requestVersion
             || activeThreadId.value !== threadId
           ) {
             return
@@ -3171,7 +3172,7 @@ const hydrateThread = async (threadId: string) => {
         }
       )
 
-      if (loadVersion.value !== requestVersion || activeThreadId.value !== threadId) {
+      if (disposed || loadVersion.value !== requestVersion || activeThreadId.value !== threadId) {
         return
       }
 
@@ -3180,6 +3181,7 @@ const hydrateThread = async (threadId: string) => {
       realtimeVoiceContextEpoch.value += 1
       if (!syncThreadSnapshot(response, before, version)) return
       markAwaitingAssistantOutput(false)
+      if (response.thread.forkedFromId) void goalWorkflow.getGoal(threadId).catch(() => {})
       const activeTurn = resolveHydratedActiveTurn({
         readThread: response.thread,
         resumeThread: resumeResponse?.thread
@@ -3210,7 +3212,7 @@ const hydrateThread = async (threadId: string) => {
 
       status.value = 'streaming'
     } catch (caughtError) {
-      if (loadVersion.value !== requestVersion) return
+      if (disposed || loadVersion.value !== requestVersion) return
       clearLiveStream()
       const errorMessage = caughtError instanceof Error ? caughtError.message : String(caughtError)
       if (workspaceKind === 'chat' && /no rollout found for thread id/i.test(errorMessage)) {
@@ -3257,7 +3259,7 @@ const performActiveThreadReactivation = async (reason: ThreadReactivationReason)
   const requestVersion = loadVersion.value
   const before = messages.value.slice()
   const version = lifecycleVersion
-  const stale = () => activeThreadId.value !== threadId || loadVersion.value !== requestVersion
+  const stale = () => activeThreadId.value !== threadId || disposed || loadVersion.value !== requestVersion
   const client = getRuntimeClient()
   const shouldReconcileThread = hasPotentiallyMissedThreadOutput()
   lastThreadReactivationSyncAt = Date.now()
@@ -3719,7 +3721,7 @@ const applyItemStartedNotification = (notification: CodexRpcNotification) => {
     for (const nextMessage of itemToMessages(params.item)) {
       reconcilePendingUserMessage({
         ...nextMessage,
-        turnId: notificationTurnId(notification) ?? undefined,
+        turnId: notificationTurnId(notification) ?? currentLiveStream()?.turnId ?? undefined,
         pending: false
       }, params.item.clientId)
     }
@@ -3754,7 +3756,7 @@ const applyItemCompletedNotification = (notification: CodexRpcNotification) => {
   })) {
     const confirmedMessage = {
       ...nextMessage,
-      turnId: notificationTurnId(notification) ?? undefined,
+      turnId: notificationTurnId(notification) ?? currentLiveStream()?.turnId ?? undefined,
       pending: false
     }
     if (params.item.type === 'userMessage') {
@@ -3791,6 +3793,8 @@ const applyTurnCompletedNotification = (
 ) => {
   lifecycleVersion++
   const turnStatus = notificationTurnStatus(notification)
+  const completedId = notificationTurnId(notification) ?? liveStream?.turnId
+  if (completedId) messages.value = markBranchPoint(messages.value, completedId, turnStatus)
   rememberThreadLastTurnStatus(
     notificationThreadId(notification) ?? liveStream?.threadId ?? activeThreadId.value,
     turnStatus
@@ -4412,6 +4416,61 @@ const startQueuedPrompt = async (submissionId?: string) => {
   }
 }
 
+const toast = useToast()
+const newThreadsSupported = ref(false)
+let disposed = false
+const destination = createThreadDestination({
+  createChat,
+  startChat,
+  fetchChat,
+  setChatThread,
+  getClient: getWorkspaceClient,
+  syncProject: syncThreadSummary,
+  navigate: async route => {
+    if (await router.push(route)) throw new Error('Could not open the new thread.')
+  },
+  report: (cause, recovery) => {
+    const message = cause instanceof Error ? cause.message : String(cause)
+    toast.add({
+      title: recovery ? 'Thread created. Check it before continuing.' : 'Could not create a thread',
+      description: recovery ? `${message} Thread ${recovery.threadId}` : message,
+      color: 'error',
+      duration: recovery ? 0 : 8000,
+      actions: recovery ? [{ label: 'Open existing thread', onClick: recovery.open }] : []
+    })
+  }
+})
+const { busy: creatingThread } = destination
+const captureSource = () => {
+  const sourceId = activeThreadId.value
+  const source = workspaceScope.value
+  const cwd = selectedProject.value?.projectPath
+  const route = router.currentRoute.value
+  if (!sourceId || !cwd || !source.id || !newThreadsSupported.value) return
+  const current = () => !disposed && router.currentRoute.value === route
+    && workspaceId.value === source.id && activeThreadId.value === sourceId && routeThreadId.value === sourceId
+  if (current()) return { source, sourceId, cwd, current }
+}
+
+const branchActions = (message: ChatMessage) => {
+  const turnId = message.turnId
+  if (!turnId || !message.branchable) return []
+  const source = captureSource()
+  if (!source) return []
+  const branch = (boundary: 'through' | 'before') => {
+    if (!messages.value.some(row => row.turnId === turnId && row.branchable)) return
+    void destination.run({
+      ...source,
+      kind: 'branch',
+      create: branchThread(source.sourceId, turnId, boundary)
+    })
+  }
+  return [
+    { label: 'Branch through this turn', icon: 'i-lucide-git-fork', onSelect: () => branch('through') },
+    { label: 'Branch before this prompt', icon: 'i-lucide-undo-2', onSelect: () => branch('before') }
+  ]
+}
+
 const implementCurrentPlan = async () => {
   if (hasDraftContent.value) {
     setComposerError('Clear the current draft before starting plan implementation.')
@@ -4748,6 +4807,8 @@ const ensureRuntimeSubscriptions = () => {
   releaseRealtimeVoiceConnectionStateSubscription = client.subscribeConnectionState((connectionState) => {
     prediction.setConnection(connectionState === 'connected' ? client : null)
     libraryConnected.value = connectionState === 'connected'
+    newThreadsSupported.value = connectionState === 'connected'
+      && supportsNewThreads(client.getInitializeResponse()?.userAgent)
     threadQueue.handleConnectionState(connectionState)
     if (connectionState === 'disconnected') {
       realtimeVoiceRpcWasDisconnected = true
@@ -4888,7 +4949,8 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
-  loadVersion.value++
+  // A new route can already be hydrating this shared project session.
+  disposed = true
   history.reset()
   prediction.setConnection(null)
   threadQueue.dispose()
@@ -5551,6 +5613,22 @@ watch(
               allow-async-reply
               @answer="openAsyncQuestion"
             />
+            <UDropdownMenu
+              v-if="newThreadsSupported && (message as ChatMessage).branchable && routeThreadId === activeThreadId"
+              :items="branchActions(message as ChatMessage)"
+              :content="{ align: 'end' }"
+            >
+              <UButton
+                class="mt-1 min-h-9"
+                size="xs"
+                variant="ghost"
+                color="neutral"
+                icon="i-lucide-git-fork"
+                label="Branch"
+                aria-label="Branch this turn in a new thread"
+                :disabled="creatingThread || sendMessageLocked"
+              />
+            </UDropdownMenu>
           </template>
           <template #indicator>
             <UChatShimmer

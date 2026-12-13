@@ -267,6 +267,7 @@ export const useChatGoalWorkflow = (options: UseChatGoalWorkflowOptions) => {
     currentThreadGoal,
     applyThreadGoalUpdatedNotification,
     applyThreadGoalClearedNotification,
+    getGoal,
     openGoalSummary,
     setGoalObjective,
     setGoalStatus,
