@@ -37,6 +37,7 @@ import {
   shouldIgnoreNotificationAfterInterrupt,
   shouldApplyNotificationWithoutTurnId
 } from '../utils/chat-turn-engagement'
+import { threadSelection } from '../utils/prompt-catalog'
 import { isFocusWithinContainer } from '../utils/slash-prompt-focus'
 import {
   resolveRealtimeVoiceHandoffAction,
@@ -160,7 +161,6 @@ import {
 } from '~~/shared/collaboration-mode'
 import type { ConfigReadParams } from '~~/shared/generated/codex-app-server/v2/ConfigReadParams'
 import type { ConfigReadResponse } from '~~/shared/generated/codex-app-server/v2/ConfigReadResponse'
-import type { ModelListParams } from '~~/shared/generated/codex-app-server/v2/ModelListParams'
 import type { Thread } from '~~/shared/generated/codex-app-server/v2/Thread'
 import type { ThreadItem } from '~~/shared/generated/codex-app-server/v2/ThreadItem'
 import type { ThreadResumeParams } from '~~/shared/generated/codex-app-server/v2/ThreadResumeParams'
@@ -172,7 +172,6 @@ import type { TurnStartParams } from '~~/shared/generated/codex-app-server/v2/Tu
 import type { TurnStartResponse } from '~~/shared/generated/codex-app-server/v2/TurnStartResponse'
 import type { TurnSteerParams } from '~~/shared/generated/codex-app-server/v2/TurnSteerParams'
 import type { TurnSteerResponse } from '~~/shared/generated/codex-app-server/v2/TurnSteerResponse'
-import type { ReasoningEffort } from '~~/shared/generated/codex-app-server/ReasoningEffort'
 import { readCodoriDeveloperInstructions } from '~~/shared/codori-web-instructions'
 import {
   notificationRequestId,
@@ -189,11 +188,7 @@ import {
   formatCompactTokenCount,
   formatReasoningEffortLabel,
   isPromptControlsReady,
-  isPromptSelectionValid,
-  normalizeConfigDefaults,
-  normalizeModelList,
   normalizeThreadTokenUsage,
-  parseModelListPage,
   resolveContextWindowState,
   resolveEffortOptions,
   resolveSelectedServiceTier,
@@ -371,6 +366,7 @@ const {
   pendingRealtimeVoiceConnectThreadId,
   pendingRealtimeVoiceMicrophoneActivation,
   loadVersion,
+  promptCatalog,
   promptControlsLoaded,
   promptControlsLoading,
   promptControlsError,
@@ -1251,52 +1247,6 @@ const skillAutocompleteEmptyState = computed(() => {
   return null
 })
 
-const normalizePromptSelection = (
-  preferredModel?: string | null,
-  preferredEffort?: ReasoningEffort | null,
-  preferredServiceTier?: string | null
-) => {
-  const visibleModels = visibleModelOptions(availableModels.value)
-  if (visibleModels.length === 0) {
-    selectedModel.value = ''
-    selectedServiceTier.value = null
-    return false
-  }
-
-  const nextSelection = coercePromptSelection(visibleModels, preferredModel ?? selectedModel.value, preferredEffort ?? selectedEffort.value)
-  const nextServiceTier = resolveSelectedServiceTier(
-    visibleModels,
-    nextSelection.model,
-    preferredServiceTier === undefined ? selectedServiceTier.value : preferredServiceTier
-  )
-
-  availableModels.value = visibleModels
-  if (selectedModel.value !== nextSelection.model) {
-    selectedModel.value = nextSelection.model
-  }
-  if (selectedEffort.value !== nextSelection.effort) {
-    selectedEffort.value = nextSelection.effort
-  }
-  if (selectedServiceTier.value !== nextServiceTier) {
-    selectedServiceTier.value = nextServiceTier
-  }
-
-  return isPromptSelectionValid(
-    visibleModels,
-    nextSelection.model,
-    nextSelection.effort,
-    nextServiceTier
-  )
-}
-
-const syncPromptSelectionFromThread = (
-  model: string | null | undefined,
-  effort: ReasoningEffort | null | undefined,
-  serviceTier: string | null | undefined
-) => {
-  normalizePromptSelection(model ?? null, effort ?? null, serviceTier ?? null)
-}
-
 const buildThreadResumeParams = (threadId: string): ThreadResumeParams => ({
   threadId,
   cwd: selectedProject.value?.projectPath ?? null,
@@ -1304,111 +1254,14 @@ const buildThreadResumeParams = (threadId: string): ThreadResumeParams => ({
 })
 
 const loadPromptControls = async (options?: { force?: boolean }) => {
-  if (promptControlsLoaded.value && !options?.force) {
-    return
+  const threadId = routeThreadId.value ?? activeThreadId.value
+  if (threadId && !promptCatalog.matchesThread(threadId)) {
+    throw new Error('Waiting for the thread model provider.')
   }
-
-  if (promptControlsPromise) {
-    return await promptControlsPromise
-  }
-
-  promptControlsPromise = (async () => {
-    const initialModel = selectedModel.value
-    const initialEffort = selectedEffort.value
-    const initialServiceTier = selectedServiceTier.value
-    promptControlsLoading.value = true
-    promptControlsLoaded.value = false
-    promptControlsError.value = null
-    availableModels.value = []
-    selectedModel.value = ''
-    selectedServiceTier.value = null
-
-    try {
-      await ensureProjectRuntime()
-      const client = getRuntimeClient()
-      let defaultModel: string | null = null
-      let defaultEffort: ReasoningEffort | null = null
-      let defaultServiceTier: string | null = null
-
-      const [modelsResponse, configResponse] = await Promise.allSettled([
-        withPromptControlsTimeout((async () => {
-          const models: unknown[] = []
-          const seenCursors = new Set<string>()
-          let cursor: string | null = null
-
-          do {
-            const response = parseModelListPage(await client.request<unknown>('model/list', {
-              cursor,
-              limit: 100,
-              includeHidden: false
-            } satisfies ModelListParams))
-            models.push(...response.data)
-
-            if (response.nextCursor && seenCursors.has(response.nextCursor)) {
-              throw new Error('The Codex app-server repeated a model-list cursor.')
-            }
-            if (response.nextCursor) {
-              seenCursors.add(response.nextCursor)
-            }
-            cursor = response.nextCursor
-          } while (cursor)
-
-          return models
-        })(), 'model list'),
-        withPromptControlsTimeout(
-          client.request<ConfigReadResponse>('config/read', {
-            includeLayers: false,
-            cwd: selectedProject.value?.projectPath ?? null
-          } satisfies ConfigReadParams),
-          'configuration',
-          5_000
-        )
-      ])
-
-      if (modelsResponse.status === 'rejected') {
-        throw modelsResponse.reason
-      }
-
-      const nextModels = visibleModelOptions(normalizeModelList(modelsResponse.value))
-      if (nextModels.length === 0) {
-        throw new Error('The Codex app-server returned no selectable models.')
-      }
-
-      if (configResponse.status === 'fulfilled') {
-        const defaults = normalizeConfigDefaults(configResponse.value)
-        if (defaults.contextWindow != null) {
-          modelContextWindow.value = defaults.contextWindow
-        }
-        defaultModel = defaults.model
-        defaultEffort = defaults.effort
-        defaultServiceTier = defaults.serviceTier
-      }
-
-      availableModels.value = nextModels
-
-      const preserveExistingSelection = Boolean(initialModel)
-      const preferredModel = preserveExistingSelection ? initialModel : defaultModel
-      const preferredEffort = preserveExistingSelection ? initialEffort : defaultEffort ?? initialEffort
-      const preferredServiceTier = preserveExistingSelection ? initialServiceTier : defaultServiceTier
-
-      if (!normalizePromptSelection(preferredModel, preferredEffort, preferredServiceTier)) {
-        throw new Error('The Codex app-server did not provide a valid model selection.')
-      }
-      promptControlsLoaded.value = true
-    } catch (caughtError) {
-      availableModels.value = []
-      selectedModel.value = ''
-      selectedServiceTier.value = null
-      const detail = caughtError instanceof Error ? caughtError.message : String(caughtError)
-      promptControlsError.value = `Models are unavailable: ${detail}`
-      throw caughtError
-    } finally {
-      promptControlsLoading.value = false
-      promptControlsPromise = null
-    }
-  })()
-
-  return await promptControlsPromise
+  await promptCatalog.load(workspaceId.value ? getRuntimeClient() : null, async () => {
+    await ensureProjectRuntime()
+    return { client: getRuntimeClient(), cwd: selectedProject.value?.projectPath ?? null }
+  }, options?.force)
 }
 
 const retryPromptControls = () => {
@@ -1438,6 +1291,7 @@ const updatePromptControlsPopoverOpen = (open: boolean) => {
 }
 
 const ensurePromptControlsReady = async () => {
+  if (pendingThreadHydration && routeThreadId.value) await pendingThreadHydration
   if (!hasValidPromptControlSelection.value) {
     await loadPromptControls()
   }
@@ -1449,7 +1303,6 @@ const ensurePromptControlsReady = async () => {
 }
 
 const optimisticAttachmentSnapshots = new Map<string, DraftAttachment[]>()
-let promptControlsPromise: Promise<void> | null = null
 let pendingThreadHydration: Promise<void> | null = null
 let releaseServerRequestHandler: (() => void) | null = null
 let releaseRuntimeNotificationSubscription: (() => void) | null = null
@@ -3144,6 +2997,8 @@ const hydrateThread = async (threadId: string) => {
   const hydratePromise = (async () => {
     const requestVersion = loadVersion.value + 1
     loadVersion.value = requestVersion
+    const previousTier = promptCatalog.matchesThread(threadId) ? selectedServiceTier.value : null
+    promptCatalog.reset()
     if (activeThreadId.value !== threadId) {
       history.reset()
       clearLiveStream()
@@ -3176,7 +3031,6 @@ const hydrateThread = async (threadId: string) => {
       }
 
       const { resumeResponse, response } = await runThreadHydrationWithoutPromptControlsGate(
-        ensurePromptControlsReady,
         async () => {
           const shouldResumeThread = !(
             realtimeVoiceActiveWorkspaceKey.value === workspaceSessionKey
@@ -3190,7 +3044,7 @@ const hydrateThread = async (threadId: string) => {
           })
           return { resumeResponse, response: readResponse }
         },
-        ({ resumeResponse, response }) => {
+        async ({ resumeResponse, response }) => {
           if (
             loadVersion.value !== requestVersion
             || activeThreadId.value !== threadId
@@ -3198,11 +3052,8 @@ const hydrateThread = async (threadId: string) => {
             return
           }
 
-          syncPromptSelectionFromThread(
-            resumeResponse?.model ?? response.thread.model ?? null,
-            resumeResponse?.reasoningEffort ?? response.thread.reasoningEffort ?? null,
-            resumeResponse ? resumeResponse.serviceTier : selectedServiceTier.value
-          )
+          promptCatalog.reset(threadSelection(response.thread, resumeResponse, previousTier))
+          await loadPromptControls()
         }
       )
 
@@ -3316,7 +3167,6 @@ const performActiveThreadReactivation = async (reason: ThreadReactivationReason)
     if (stale()) return true
 
     const { resumeResponse, readResponse } = await runThreadHydrationWithoutPromptControlsGate(
-      ensurePromptControlsReady,
       async () => {
         const recoveredThread = await recoverThreadAfterReactivation(
           client,
@@ -3328,16 +3178,10 @@ const performActiveThreadReactivation = async (reason: ThreadReactivationReason)
         }
         return recoveredThread
       },
-      ({ resumeResponse }) => {
-        if (stale()) {
-          return
-        }
-
-        syncPromptSelectionFromThread(
-          resumeResponse.model ?? null,
-          (resumeResponse.reasoningEffort as ReasoningEffort | null | undefined) ?? null,
-          resumeResponse.serviceTier ?? null
-        )
+      async ({ resumeResponse, readResponse }) => {
+        if (stale()) return
+        promptCatalog.reset(threadSelection(readResponse.thread, resumeResponse, selectedServiceTier.value))
+        await loadPromptControls()
       }
     )
     if (stale()) {
@@ -3457,6 +3301,8 @@ const syncActiveThreadAfterReactivation = (reason: ThreadReactivationReason) => 
 }
 
 const resetDraftThread = () => {
+  if (!workspaceId.value) promptCatalog.reset()
+  else promptCatalog.resetDraft()
   loadVersion.value++
   history.reset()
   clearLiveStream()
@@ -3515,6 +3361,7 @@ const ensureThread = async () => {
     experimentalRawEvents: false
   } satisfies ThreadStartParams)
 
+  promptCatalog.bindStartedThread(threadSelection(response.thread, response, selectedServiceTier.value))
   activeThreadId.value = response.thread.id
   permissionProfile.value = response.activePermissionProfile?.id ?? null
   refreshWorkspaceGitBranchesInBackground('thread/start')
@@ -4805,9 +4652,10 @@ onMounted(() => {
     void refreshChats()
   }
 
-  if (ensureRuntimeSubscriptions()) {
-    void loadPromptControls().catch(() => {})
-  }
+  ensureRuntimeSubscriptions()
+  watch(needsDraftCatalog, (needed) => {
+    if (needed) void loadPromptControls().catch(() => {})
+  }, { immediate: true })
   refreshWorkspaceGitBranchesInBackground('mount')
   void scheduleScrollToBottom('auto')
 
@@ -5036,6 +4884,18 @@ watch(realtimeVoiceState, (voiceState) => {
   }
 })
 
+// A saved chat can mount before its thread ID arrives. Wait for its record
+// rather than briefly enabling the default catalog on an existing thread.
+const needsDraftCatalog = computed(() =>
+  Boolean(workspaceId.value)
+  && !routeThreadId.value
+  && !activeThreadId.value
+  && (workspaceKind !== 'chat' || Boolean(selectedChat.value && !selectedChat.value.threadId))
+  && !promptControlsLoaded.value
+  && !promptControlsLoading.value
+  && !promptControlsError.value
+)
+
 watch(() => props.threadId ?? null, (threadId) => {
   refreshWorkspaceGitBranchesInBackground('thread/load')
 
@@ -5048,7 +4908,7 @@ watch(() => props.threadId ?? null, (threadId) => {
     return
   }
 
-  if (workspaceKind === 'chat' && activeThreadId.value === threadId) {
+  if (workspaceKind === 'chat' && activeThreadId.value === threadId && promptCatalog.matchesThread(threadId)) {
     autoRedirectThreadId.value = null
     pendingThreadId.value = null
     return

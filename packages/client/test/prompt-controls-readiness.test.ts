@@ -6,6 +6,8 @@ import {
   runThreadHydrationWithoutPromptControlsGate,
   withPromptControlsTimeout
 } from '../app/utils/prompt-controls-readiness'
+import { createPromptCatalog, threadSelection } from '../app/utils/prompt-catalog'
+import { invalidateDefaultCatalogs, useChatSession } from '../app/composables/useChatSession'
 
 type Deferred<Value> = {
   promise: Promise<Value>
@@ -87,39 +89,27 @@ describe('prompt controls readiness gate', () => {
 
   it('hydrates an existing transcript without waiting for prompt controls', async () => {
     const promptControls = deferred<void>()
-    const syncPromptSelection = vi.fn()
     const hydrateThread = vi.fn(async () => ({ threadId: 'thread-1' }))
-    const hydration = runThreadHydrationWithoutPromptControlsGate(
-      async () => await promptControls.promise,
-      hydrateThread,
-      syncPromptSelection
-    )
+    const load = vi.fn(async () => await promptControls.promise)
+    const hydration = runThreadHydrationWithoutPromptControlsGate(hydrateThread, load)
+    expect(load).not.toHaveBeenCalled()
 
     await expect(hydration).resolves.toEqual({
       threadId: 'thread-1'
     })
     expect(hydrateThread).toHaveBeenCalledOnce()
-    expect(syncPromptSelection).not.toHaveBeenCalled()
+    expect(load).toHaveBeenCalledWith({ threadId: 'thread-1' })
 
     promptControls.resolve()
-    await vi.waitFor(() => {
-      expect(syncPromptSelection).toHaveBeenCalledOnce()
-    })
   })
 
   it('keeps a prompt-control failure out of existing transcript hydration', async () => {
-    const syncPromptSelection = vi.fn()
-
     await expect(runThreadHydrationWithoutPromptControlsGate(
+      async () => ({ threadId: 'thread-1' }),
       async () => {
         throw new Error('model/list unavailable')
-      },
-      async () => ({ threadId: 'thread-1' }),
-      syncPromptSelection
+      }
     )).resolves.toEqual({ threadId: 'thread-1' })
-    await Promise.resolve()
-
-    expect(syncPromptSelection).not.toHaveBeenCalled()
   })
 
   it('keeps empty submissions out of prompt-control loading', () => {
@@ -150,5 +140,94 @@ describe('prompt controls readiness gate', () => {
     )).rejects.toThrow('Timed out waiting for Codex app-server model list.')
 
     expect(startThread).not.toHaveBeenCalled()
+  })
+})
+
+describe('provider-scoped prompt catalogs', () => {
+  const thread = { id: 'saved', modelProvider: 'a', model: 'a2', reasoningEffort: 'high' } as const
+  const saved = threadSelection(thread, null, 'fast')
+  const clientFor = (request: (method: string, params: unknown) => Promise<unknown>) => ({
+    request: async <T>(method: string, params?: unknown) => await request(method, params) as T
+  })
+  const prepare = (client: ReturnType<typeof clientFor>) => async () => ({ client, cwd: null })
+
+  it('reads every page with the original provider and clears only draft catalogs on a default change', async () => {
+    let provider = 'a'
+    const request = vi.fn(async (method, params) => {
+      if (method === 'config/read') return { config: { model: 'a2', model_reasoning_effort: 'high', service_tier: 'fast' } }
+      const id = params.modelProvider ?? provider
+      if (!params.cursor) return { data: [{ model: id + '1' }], nextCursor: 'page 2' }
+      return {
+        data: [{
+          model: id + '2', isDefault: true,
+          supportedReasoningEfforts: id === 'a' ? ['high'] : ['medium'],
+          serviceTiers: id === 'a' ? [{ id: 'fast', name: 'Fast' }] : []
+        }]
+      }
+    })
+    const client = clientFor(request)
+    const resumed = useChatSession('project:resumed-183')
+    const draft = useChatSession('project:draft-183')
+    resumed.promptCatalog.reset(saved)
+    await resumed.promptCatalog.load(client, prepare(client))
+    await draft.promptCatalog.load(client, prepare(client))
+    provider = 'b'
+    invalidateDefaultCatalogs()
+    expect(resumed.selectedModel.value).toBe('a2')
+    expect(resumed.selectedEffort.value).toBe('high')
+    expect(resumed.selectedServiceTier.value).toBe('fast')
+    expect(draft.promptControlsLoaded.value).toBe(false)
+    await draft.promptCatalog.load(client, prepare(client))
+    expect(draft.availableModels.value.map(m => m.model)).toEqual(['b1', 'b2'])
+    expect(draft.selectedModel.value).toBe('b2')
+    expect(draft.selectedEffort.value).toBe('medium')
+    expect(draft.selectedServiceTier.value).toBeNull()
+    const pages = request.mock.calls.filter(([method]) => method === 'model/list').map(([, params]) => params)
+    expect(pages.map(p => [p.modelProvider, p.cursor])).toEqual([
+      ['a', null], ['a', 'page 2'], [undefined, null], [undefined, 'page 2'], [undefined, null], [undefined, 'page 2']
+    ])
+    for (const params of pages.slice(2)) expect(params).not.toHaveProperty('modelProvider')
+  })
+
+  it.each(['provider', 'runtime', 'default'])('discards late results after a %s change', async (change) => {
+    const first = deferred<unknown>()
+    const late = vi.fn(async () => await first.promise)
+    const catalog = createPromptCatalog()
+    const next = { data: [{ model: 'b1' }] }
+    const client = clientFor(async (method) => {
+      if (method === 'config/read') return {}
+      return late.mock.calls.length ? next : late()
+    })
+    if (change === 'provider') catalog.promptCatalog.reset(saved)
+    const initial = catalog.promptCatalog.load(client, prepare(client))
+    await vi.waitFor(() => expect(late).toHaveBeenCalledOnce())
+    if (change === 'provider') catalog.promptCatalog.reset({ ...saved, modelProvider: 'b' })
+    if (change === 'default') catalog.promptCatalog.invalidateDefault()
+    const current = change === 'runtime' ? clientFor(async () => next) : client
+    await catalog.promptCatalog.load(current, prepare(current))
+    first.resolve({ data: [{ model: 'a1' }], nextCursor: 'ignored' })
+    await expect(initial).rejects.toThrow('catalog changed')
+    expect(catalog.selectedModel.value).toBe('b1')
+    expect(catalog.promptControlsError.value).toBeNull()
+    expect(catalog.promptControlsLoading.value).toBe(false)
+  })
+
+  it('uses the resume provider, blocks failures and only retries explicitly with the same selector', async () => {
+    const catalog = createPromptCatalog()
+    catalog.promptCatalog.reset(threadSelection(thread, { ...thread, modelProvider: 'b', serviceTier: null }, null))
+    const request = vi.fn(async (method, params) => {
+      if (method === 'config/read') return {}
+      expect(params.modelProvider).toBe('b')
+      throw new Error('restart Codex: secret')
+    })
+    const client = clientFor(request)
+    const load = (force = false) => catalog.promptCatalog.load(client, prepare(client), force)
+    await expect(load()).rejects.toThrow('Restart Codex')
+    await expect(load()).rejects.toThrow('Restart Codex')
+    expect(request.mock.calls.filter(([m]) => m === 'model/list')).toHaveLength(1)
+    await expect(load(true)).rejects.toThrow('Restart Codex')
+    expect(catalog.promptControlsError.value).not.toContain('secret')
+    expect(catalog.promptControlsLoaded.value).toBe(false)
+    expect(request.mock.calls.filter(([m]) => m === 'model/list')).toHaveLength(2)
   })
 })
