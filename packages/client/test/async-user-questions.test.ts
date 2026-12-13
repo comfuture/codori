@@ -1,4 +1,5 @@
 import { ref } from 'vue'
+import { sampleFixture } from './thread-sample-fixture'
 import { describe, expect, it } from 'vitest'
 import { useAsyncUserQuestions } from '../app/composables/useAsyncUserQuestions'
 
@@ -237,5 +238,30 @@ describe('async question drawer lifecycle', () => {
     remounted.answered(question.id, 0, 'thread')
     remounted.finishAnswer(question.id, 0, 'thread')
     expect(remounted.current.value).toBeNull()
+  })
+})
+
+describe('side questions during parent input', () => {
+  it.each(['cancel', 'close', 'route', 'disconnect', 'unmount', 'opt-out'])('ignores stale samples after %s and keeps parent input', async kind => {
+    const { sample, threadId, enabled, requestScoped, result, delta, scope } = sampleFixture()
+    const parent = useAsyncUserQuestions(`sample-${kind}`, ref('root'))
+    parent.receive(question, 'turn-1')
+    const pending = sample.ask('Side only', false)
+    delta('temporary')
+    parent.turnStarted('turn-2')
+    if (kind === 'cancel') sample.cancel()
+    if (kind === 'close') sample.close()
+    if (kind === 'route') threadId.value = 'elsewhere'
+    if (kind === 'disconnect') sample.reset()
+    if (kind === 'unmount') scope.stop()
+    if (kind === 'opt-out') enabled.value = false
+    expect(requestScoped.mock.calls[0]![2].signal.aborted).toBe(true)
+    delta('stale')
+    result.resolve({ sourceTurnId: 'turn-1', text: 'late' })
+    await pending
+    expect(sample.text).toBe('')
+    expect(sample.pending).toBe(false)
+    expect(parent.current.value?.id).toBe(question.id)
+    expect(requestScoped).toHaveBeenCalledTimes(1)
   })
 })

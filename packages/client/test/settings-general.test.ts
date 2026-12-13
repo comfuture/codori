@@ -26,7 +26,8 @@ describe('general settings', () => {
     const wrapper = mount(GeneralSettingsPage, {
       global: {
         stubs: {
-          AppearanceSettings: namedStub('AppearanceSettings')
+          AppearanceSettings: namedStub('AppearanceSettings'),
+          USwitch: namedStub('USwitch')
         }
       }
     })

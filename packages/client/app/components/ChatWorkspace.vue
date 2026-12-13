@@ -19,6 +19,8 @@ import PlanTaskListPanel from './PlanTaskListPanel.vue'
 import PlanImplementationPromptDrawer from './PlanImplementationPromptDrawer.vue'
 import ReviewStartDrawer from './ReviewStartDrawer.vue'
 import PendingUserRequestDrawer from './PendingUserRequestDrawer.vue'
+import ThreadSamplePanel from './ThreadSamplePanel.vue'
+import { useSideQuestionExperiment, useThreadSample } from '../composables/useThreadSample'
 import ThreadQueuePanel from './ThreadQueuePanel.vue'
 import UsageStatusModal from './UsageStatusModal.vue'
 import ComposerSubmitControls from './ComposerSubmitControls.vue'
@@ -392,6 +394,19 @@ const {
   planImplementationPromptTurnId,
   planImplementationPromptThreadId
 } = session
+const sample = useThreadSample(activeThreadId, useSideQuestionExperiment(), getRuntimeClient)
+useThreadAction(workspaceScope, {
+  id: 'side-question',
+  icon: 'i-lucide-message-circle-question-mark',
+  label: 'Side question (experimental)',
+  visible: () => sample.visible,
+  onSelect: sample.open
+})
+watch(workspaceScope, sample.reset, { flush: 'sync' })
+watch(routeThreadId, id => {
+  if (id !== activeThreadId.value) sample.reset()
+}, { flush: 'sync' })
+
 const threadQueue = useThreadQueue({
   threadId: activeThreadId,
   getClient: () => getRuntimeClient(),
@@ -3062,6 +3077,7 @@ const syncThreadSnapshot = (response: HistorySnapshot, before: ChatMessage[], ve
   const { thread } = response
   if (thread.id !== activeThreadId.value) throw new Error('Codex returned history for a different thread.')
   session.loadedThreadId.value = thread.status.type === 'notLoaded' ? null : thread.id
+  sample.sync(thread, version === lifecycleVersion)
   history.sync(response, before)
   delivery.snapshot(response, receiptVersion)
   if (pinnedToBottom.value) void scheduleScrollToBottom('auto')
@@ -3465,6 +3481,7 @@ const ensureThread = async () => {
   activeThreadId.value = response.thread.id
   permissionProfile.value = response.activePermissionProfile?.id ?? null
   session.loadedThreadId.value = response.thread.id
+  sample.sync(response.thread)
   refreshWorkspaceGitBranchesInBackground('thread/start')
   moveDraftCollaborationModeToThread(response.thread.id)
   threadTitle.value = resolveThreadSummaryTitle(response.thread)
@@ -4720,6 +4737,7 @@ const ensureRuntimeSubscriptions = () => {
         rememberThreadLastTurnStatus(lifecycleThreadId, 'failed')
       }
     }
+    sample.handleNotification(notification)
     threadQueue.handleNotification(notification)
     prediction.handleNotification(notification)
     if (notification.method === 'thread/name/updated') {
@@ -4741,6 +4759,7 @@ const ensureRuntimeSubscriptions = () => {
     libraryConnected.value = connectionState === 'connected'
     threadQueue.handleConnectionState(connectionState)
     if (connectionState === 'disconnected') {
+      sample.reset()
       realtimeVoiceRpcWasDisconnected = true
       return
     }
@@ -6412,6 +6431,11 @@ watch(
       @close="closeLibrary"
     />
   </ThreadLibraryDrawer>
+  <ThreadSamplePanel
+    v-if="sample.source"
+    :sample="sample"
+  />
+
   <LocalFileViewerModal />
 
   <ReviewStartDrawer
