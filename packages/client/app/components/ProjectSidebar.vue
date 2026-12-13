@@ -23,7 +23,7 @@ import type { ThreadListParams } from '~~/shared/generated/codex-app-server/v2/T
 import type { ThreadListResponse } from '~~/shared/generated/codex-app-server/v2/ThreadListResponse'
 import type { ThreadReadParams } from '~~/shared/generated/codex-app-server/v2/ThreadReadParams'
 import type { ThreadReadResponse } from '~~/shared/generated/codex-app-server/v2/ThreadReadResponse'
-import type { ThreadReadState, ThreadReadStateUpdateParams, ThreadReadStateUpdateResponse } from '~~/shared/generated/codex-app-server/v2'
+import type { ThreadReadState } from '~~/shared/generated/codex-app-server/v2'
 import type { ThreadSourceKind } from '~~/shared/generated/codex-app-server/v2/ThreadSourceKind'
 import type { CodexRpcClient, CodexRpcConnectionState, CodexRpcNotification } from '~~/shared/codex-rpc'
 import {
@@ -136,8 +136,6 @@ const liveInlineThreadIds = new Set<string>()
 const suppressedInlineThreadIds = new Set<string>()
 const inlineThreadHydrations = new Map<string, Promise<void>>()
 const inlineThreadActiveTurnIds = new Map<string, string>()
-const readStates = ref(new Map<string, ThreadReadState>())
-const updatingReadStates = ref(new Set<string>())
 const readStateError = ref<string | null>(null)
 const {
   projects,
@@ -261,8 +259,6 @@ const releaseInlineThreadSubscriptions = () => {
   suppressedInlineThreadIds.clear()
   inlineThreadHydrations.clear()
   inlineThreadActiveTurnIds.clear()
-  readStates.value.clear()
-  updatingReadStates.value.clear()
   readStateError.value = null
 }
 
@@ -272,43 +268,13 @@ const isCurrentInlineThreadSubscription = (projectId: string, sequence: number) 
   && selectedProjectId.value === projectId
   && !props.collapsed
 
-// Revisions are opaque. Only install snapshots if no newer event arrived in flight.
-const hydrateReadState = (threadId: string, previous: ThreadReadState | undefined, next?: ThreadReadState | null) => {
-  if (readStates.value.get(threadId) !== previous) return
-  if (next) readStates.value.set(threadId, next)
-  else readStates.value.delete(threadId)
-}
-
-const toggleReadState = async ({ projectId, threadId, readState: previous }: ProjectThreadNavigationItem) => {
-  if (!previous || previous.revision !== readStates.value.get(threadId)?.revision || updatingReadStates.value.has(threadId)) return
+const receipts = computed(() => inlineThreadSummariesForProject(inlineThreadsProjectId.value).receipts)
+const toggleReadState = async ({ projectId, threadId, readState }: ProjectThreadNavigationItem) => {
+  if (!readState) return
   const sequence = inlineThreadSubscriptionSequence
-  const client = getClient(projectId)
-  updatingReadStates.value.add(threadId)
   readStateError.value = null
-  try {
-    const response = await client.request<ThreadReadStateUpdateResponse>('thread/readState/update', {
-      threadId,
-      operation: { type: previous.firstUnread ? 'read' : 'unread' },
-      expectedRevision: previous.revision
-    } satisfies ThreadReadStateUpdateParams)
-    if (isCurrentInlineThreadSubscription(projectId, sequence)) {
-      hydrateReadState(threadId, previous, response.readState)
-    }
-  } catch {
-    if (!isCurrentInlineThreadSubscription(projectId, sequence)) return
-    readStateError.value = 'Could not update read status. Try again.'
-    // A conflicting revision requires a fresh user action. Never replay the write.
-    try {
-      const response = await client.request<ThreadReadResponse>('thread/read', { threadId, includeTurns: false })
-      if (isCurrentInlineThreadSubscription(projectId, sequence)) {
-        hydrateReadState(threadId, previous, response.readState)
-      }
-    } catch {
-      // Keep the last known state until the next refresh.
-    }
-  } finally {
-    if (isCurrentInlineThreadSubscription(projectId, sequence)) updatingReadStates.value.delete(threadId)
-  }
+  const error = await receipts.value.update(getClient(projectId), threadId, readState)
+  if (isCurrentInlineThreadSubscription(projectId, sequence)) readStateError.value = error ?? null
 }
 
 const hydrateInlineThread = (
@@ -324,7 +290,7 @@ const hydrateInlineThread = (
     return existingHydration
   }
 
-  const previousReadState = readStates.value.get(threadId)
+  const started = inlineThreadSummariesForProject(projectId).receipts.begin()
   const hydration = (async () => {
     try {
       const response = await client.request<ThreadReadResponse>('thread/read', {
@@ -344,7 +310,7 @@ const hydrateInlineThread = (
       }
 
       liveInlineThreadIds.add(threadId)
-      hydrateReadState(threadId, previousReadState, response.readState)
+      summaries.receipts.hydrate(threadId, response.readState, started)
       summaries.syncThreadSummary(response.thread, {
         statusRevision
       })
@@ -376,7 +342,7 @@ const applyInlineThreadNotification = (
   const summaries = inlineThreadSummariesForProject(projectId)
   if (notification.method === 'thread/readState/changed') {
     const { threadId, readState } = notification.params
-    readStates.value.set(threadId, readState)
+    summaries.receipts.hydrate(threadId, readState)
     return
   }
   const hints = extractThreadDiscoveryHints(notification)
@@ -684,7 +650,8 @@ const fetchInlineThreads = async (cursor: string | null = null) => {
     const client = getClient(projectId)
     ensureInlineThreadSubscription(client, projectId)
     const statusRevision = inlineThreadSummariesForProject(projectId).getStatusRevision()
-    const previousReadStates = new Map(readStates.value)
+    const projectReceipts = inlineThreadSummariesForProject(projectId).receipts
+    const started = projectReceipts.begin()
     const projectRoots = (project.projectRoots?.length
       ? project.projectRoots
       : [project.projectPath]).filter(Boolean)
@@ -731,7 +698,7 @@ const fetchInlineThreads = async (cursor: string | null = null) => {
         : null)
 
     for (const thread of response.data) {
-      hydrateReadState(thread.id, previousReadStates.get(thread.id), response.readStates?.[thread.id])
+      projectReceipts.hydrate(thread.id, response.readStates?.[thread.id], started)
     }
     const nextThreads = response.data.map(thread => ({
       id: thread.id,
@@ -909,7 +876,7 @@ const projectItems = computed<ProjectSidebarNavigationItem[][]>(() => [
     for (const thread of inlineThreads.value) {
       const active = activeThreadId.value === thread.id
       const running = isThreadSummaryRunning(thread.status)
-      const readState = readStates.value.get(thread.id)
+      const readState = receipts.value.states.get(thread.id)
       children.push({
         itemKind: 'thread',
         label: thread.title,
@@ -1375,7 +1342,7 @@ const isThreadStatusItem = (item: NavigationMenuItem): item is ProjectThreadStat
             variant="ghost"
             size="xs"
             square
-            :loading="updatingReadStates.has(item.threadId)"
+            :loading="receipts.pending.has(item.threadId)"
             @click.prevent.stop="toggleReadState(item)"
           />
           <span
