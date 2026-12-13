@@ -4460,7 +4460,7 @@ const branchActions = (message: ChatMessage) => {
   const source = captureSource()
   if (!source) return []
   const branch = (boundary: 'through' | 'before') => {
-    if (!messages.value.some(row => row.turnId === turnId && row.branchable)) return
+    if (!displayMessages.value.some(row => row.id === message.id && row.turnId === turnId && row.branchable)) return
     void destination.run({
       ...source,
       kind: 'branch',
