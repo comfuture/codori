@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   DEFAULT_SETTINGS_ROUTE,
   resolveSettingsReturnTo,
+  selectSettingsRuntime,
   SETTINGS_SECTIONS
 } from '../shared/settings'
 
@@ -34,5 +35,18 @@ describe('settings navigation', () => {
     expect(resolveSettingsReturnTo('https://example.com')).toBe('/')
     expect(resolveSettingsReturnTo(['/projects/codori'])).toBe('/')
     expect(resolveSettingsReturnTo(undefined)).toBe('/')
+  })
+
+  it('uses the originating project or chat client without switching to an unrelated runtime', () => {
+    const chat = { workspace: { kind: 'chat', id: 'one' }, client: { isConnected: () => true } } as const
+    const project = { workspace: { kind: 'project', id: 'team/demo x' }, client: { isConnected: () => true } } as const
+    const clients = [chat, project]
+    expect(selectSettingsRuntime('/projects/team/demo%20x/threads/old?tab=files', clients)).toBe(project)
+    expect(selectSettingsRuntime('/projects/team/demo%20x', clients)).toBe(project)
+    expect(selectSettingsRuntime('/chats/one', clients)).toBe(chat)
+    expect(selectSettingsRuntime('/projects/missing', clients)).toBeUndefined()
+    expect(selectSettingsRuntime('/projects/%', clients)).toBeUndefined()
+    expect(selectSettingsRuntime('/', [])).toBeUndefined()
+    expect(selectSettingsRuntime('/', clients)).toBe(chat)
   })
 })

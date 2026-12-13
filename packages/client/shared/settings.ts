@@ -35,3 +35,23 @@ export const resolveSettingsReturnTo = (value: unknown) => {
 
   return value
 }
+
+// A project may span several path segments. Only reuse a client already
+// opened by the app, never start a runtime based on a query string.
+export const selectSettingsRuntime = <T extends {
+  workspace: { kind: 'project' | 'chat', id: string }
+  client: { isConnected(): boolean }
+}>(returnTo: unknown, runtimes: T[]) => {
+  const path = resolveSettingsReturnTo(returnTo).split(/[?#]/)[0] ?? '/'
+  const workspace = path.match(/^\/(projects|chats)\/(.+?)\/?$/)
+  if (!workspace) return runtimes.find(entry => entry.client.isConnected())
+
+  const kind = workspace[1] === 'projects' ? 'project' : 'chat'
+  const segment = workspace[2] ?? ''
+  try {
+    const id = decodeURIComponent(kind === 'project' ? segment.replace(/\/threads\/[^/]+$/, '') : segment)
+    return runtimes.find(entry => entry.workspace.kind === kind && entry.workspace.id === id)
+  } catch {
+    return undefined
+  }
+}
