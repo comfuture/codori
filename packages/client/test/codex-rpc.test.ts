@@ -255,3 +255,85 @@ describe('Codex RPC payload parsing', () => {
     expect(notificationRequestId(notification)).toBe('request-user-input-1')
   })
 })
+
+class ScopedSocket extends EventTarget {
+  static readonly OPEN = 1
+  static sockets: ScopedSocket[] = []
+  readyState = 1
+  sent: Array<{ id: number, method: string, params?: unknown }> = []
+
+  constructor() {
+    super()
+    ScopedSocket.sockets.push(this)
+    queueMicrotask(() => this.dispatchEvent(new Event('open')))
+  }
+
+  send(raw: string) {
+    const request = JSON.parse(raw)
+    this.sent.push(request)
+    if (request.method === 'initialize' || request.method.endsWith('/cancel')) {
+      this.receive({ id: request.id, result: {} })
+    }
+  }
+
+  receive(payload: unknown) {
+    this.dispatchEvent(new MessageEvent('message', { data: JSON.stringify(payload) }))
+  }
+
+  close() {
+    this.readyState = 3
+    this.dispatchEvent(new Event('close'))
+  }
+}
+
+const connectedClient = async () => {
+  vi.stubGlobal('WebSocket', ScopedSocket)
+  const client = new CodexRpcClient('ws://fixture')
+  await client.connect()
+  return { client, socket: ScopedSocket.sockets.at(-1)! }
+}
+
+describe('connection-scoped RPC requests', () => {
+  it('matches partials on the originating socket and ignores canceled or completed searches', async () => {
+    const a = await connectedClient()
+    const b = await connectedClient()
+    const first = new AbortController()
+    const onA = vi.fn()
+    const onB = vi.fn()
+    const searchA = a.client.requestScoped('thread/search/stream', {}, { signal: first.signal, onNotification: onA })
+    const searchB = b.client.requestScoped('thread/search/stream', {}, {
+      signal: new AbortController().signal, onNotification: onB
+    })
+    await Promise.resolve()
+    const requestId = a.socket.sent.at(-1)!.id
+    expect(b.socket.sent.at(-1)!.id).toBe(requestId)
+    const partial = { method: 'thread/search/partial', params: { requestId, data: [] } }
+    a.socket.receive(partial)
+    b.socket.receive({ ...partial, params: { requestId: String(requestId) } })
+    await Promise.resolve()
+    first.abort()
+    await expect(searchA).rejects.toMatchObject({ name: 'AbortError' })
+    expect(a.socket.sent.at(-1)).toMatchObject({ method: 'thread/search/stream/cancel', params: { requestId } })
+    expect(b.socket.sent.at(-1)?.method).toBe('thread/search/stream')
+    a.socket.receive(partial)
+    a.socket.receive({ id: requestId, result: 'late' })
+    b.socket.receive({ id: requestId, result: 'final' })
+    b.socket.receive(partial)
+    await expect(searchB).resolves.toBe('final')
+    expect(onA).toHaveBeenCalledExactlyOnceWith(partial)
+    expect(onB).not.toHaveBeenCalled()
+  })
+
+  it('never cancels on a replacement socket or submits after early abort', async () => {
+    const { client, socket } = await connectedClient()
+    const controller = new AbortController()
+    const search = client.requestScoped('thread/search', {}, controller)
+    await Promise.resolve()
+    socket.close()
+    await expect(search).rejects.toThrow('connection closed')
+    await client.connect()
+    controller.abort()
+    await expect(client.requestScoped('thread/search', {}, controller)).rejects.toMatchObject({ name: 'AbortError' })
+    expect(ScopedSocket.sockets.at(-1)?.sent.map(row => row.method)).toEqual(['initialize', 'initialized'])
+  })
+})
