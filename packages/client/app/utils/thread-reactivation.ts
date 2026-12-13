@@ -1,7 +1,6 @@
 import type { CodexRpcNotification } from '~~/shared/codex-rpc'
 import type { ChatMessage } from '~~/shared/codex-chat'
-import type { ThreadReadParams } from '~~/shared/generated/codex-app-server/v2/ThreadReadParams'
-import type { ThreadReadResponse } from '~~/shared/generated/codex-app-server/v2/ThreadReadResponse'
+import { resumeForHistory, readThreadHistory, type HistorySnapshot, type ThreadHistoryClient } from '~~/shared/thread-history'
 import type { ThreadResumeParams } from '~~/shared/generated/codex-app-server/v2/ThreadResumeParams'
 import type { ThreadResumeResponse } from '~~/shared/generated/codex-app-server/v2/ThreadResumeResponse'
 import type { Thread } from '~~/shared/generated/codex-app-server/v2/Thread'
@@ -34,21 +33,18 @@ type BrowserRuntime = {
   }
 }
 
-type ThreadReactivationResumeClient = {
-  connect(): Promise<void>
-  reconnect(): Promise<void>
+type ThreadViewHydrationClient = ThreadHistoryClient & {
   request<T>(method: 'thread/resume', params: ThreadResumeParams): Promise<T>
-  request<T>(method: 'thread/read', params: ThreadReadParams): Promise<T>
 }
 
-type ThreadViewHydrationClient = {
-  request<T>(method: 'thread/resume', params: ThreadResumeParams): Promise<T>
-  request<T>(method: 'thread/read', params: ThreadReadParams): Promise<T>
+type ThreadReactivationResumeClient = ThreadViewHydrationClient & {
+  connect(): Promise<void>
+  reconnect(): Promise<void>
 }
 
 export type ThreadReactivationResumeResult = {
   resumeResponse: ThreadResumeResponse
-  readResponse: ThreadReadResponse
+  readResponse: HistorySnapshot
 }
 
 export const recoverThreadAfterReactivation = async (
@@ -66,7 +62,7 @@ export const recoverThreadAfterReactivation = async (
 
 export type ThreadViewHydrationResult = {
   resumeResponse: ThreadResumeResponse | null
-  readResponse: ThreadReadResponse
+  readResponse: HistorySnapshot
 }
 
 type ThreadWithTurns = Pick<Thread, 'turns'>
@@ -322,12 +318,9 @@ export const hydrateThreadView = async (
   }
 ): Promise<ThreadViewHydrationResult> => {
   const resumeResponse = options.resume
-    ? await client.request<ThreadResumeResponse>('thread/resume', resumeParams)
+    ? await resumeForHistory(client, resumeParams)
     : null
-  const readResponse = await client.request<ThreadReadResponse>('thread/read', {
-    threadId: resumeParams.threadId,
-    includeTurns: true
-  })
+  const readResponse = await readThreadHistory(client, resumeParams.threadId, resumeResponse)
 
   return {
     resumeResponse,
@@ -341,11 +334,8 @@ export const resumeThreadStreamAfterReactivation = async (
 ): Promise<ThreadReactivationResumeResult> => {
   await client.reconnect()
 
-  const resumeResponse = await client.request<ThreadResumeResponse>('thread/resume', resumeParams)
-  const readResponse = await client.request<ThreadReadResponse>('thread/read', {
-    threadId: resumeParams.threadId,
-    includeTurns: true
-  })
+  const resumeResponse = await resumeForHistory(client, resumeParams)
+  const readResponse = await readThreadHistory(client, resumeParams.threadId, resumeResponse)
 
   return {
     resumeResponse,

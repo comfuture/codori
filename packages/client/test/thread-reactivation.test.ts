@@ -15,6 +15,7 @@ import {
   shouldAttemptThreadReactivationSync
 } from '../app/utils/thread-reactivation'
 import { asAgentMessageItem, itemToMessages } from '../shared/codex-chat'
+import { readTurnWindow } from '../shared/thread-history'
 import type { ThreadReadResponse } from '../shared/generated/codex-app-server/v2/ThreadReadResponse'
 import type { ThreadResumeResponse } from '../shared/generated/codex-app-server/v2/ThreadResumeResponse'
 import type { Thread } from '../shared/generated/codex-app-server/v2/Thread'
@@ -291,7 +292,7 @@ describe('thread reactivation policy', () => {
       reconnect: vi.fn(async () => {
         calls.push('reconnect')
       }),
-      request: vi.fn(async (method: string) => {
+      request: vi.fn().mockImplementation(async (method: string) => {
         calls.push(method)
         return method === 'thread/resume' ? resumeResponse : readResponse
       })
@@ -312,6 +313,8 @@ describe('thread reactivation policy', () => {
       'thread/read'
     ])
     expect(client.request).toHaveBeenNthCalledWith(1, 'thread/resume', {
+      excludeTurns: true,
+      initialTurnsPage: { limit: 1, sortDirection: 'desc', itemsView: 'summary' },
       threadId: 'thread-1',
       cwd: '/tmp/project',
       approvalPolicy: 'never'
@@ -372,7 +375,7 @@ describe('thread reactivation policy', () => {
     const resumeResponse = { thread: { id: 'thread-1' } } as unknown as ThreadResumeResponse
     const readResponse = { thread: { id: 'thread-1', turns: [] } } as unknown as ThreadReadResponse
     const client = {
-      request: vi.fn(async (method: string) =>
+      request: vi.fn().mockImplementation(async (method: string) =>
         method === 'thread/resume' ? resumeResponse : readResponse)
     }
 
@@ -388,6 +391,8 @@ describe('thread reactivation policy', () => {
     })
 
     expect(client.request).toHaveBeenNthCalledWith(1, 'thread/resume', {
+      excludeTurns: true,
+      initialTurnsPage: { limit: 1, sortDirection: 'desc', itemsView: 'summary' },
       threadId: 'thread-1',
       cwd: '/tmp/project',
       approvalPolicy: 'never'
@@ -398,10 +403,107 @@ describe('thread reactivation policy', () => {
     })
   })
 
+  it('opens only the newest window, retaining its receipt and opaque continuation', async () => {
+    const thread = { id: 'paged', historyMode: 'paginated', turns: [] }
+    const readState = { firstUnread: null, revision: 'seen' }
+    const request = vi.fn()
+      .mockResolvedValueOnce({ thread })
+      .mockResolvedValueOnce({ thread, readState })
+      .mockResolvedValueOnce({
+        data: [makeTurn('last', 'inProgress'), makeTurn('first', 'completed')],
+        nextCursor: 'more'
+      })
+    const { readResponse } = await hydrateThreadView({ request }, { threadId: thread.id }, { resume: true })
+    expect(request).toHaveBeenCalledWith('thread/read', { threadId: thread.id, includeTurns: false })
+    expect(request).toHaveBeenLastCalledWith('thread/turns/list', {
+      threadId: thread.id, limit: 20, sortDirection: 'desc', itemsView: 'summary'
+    })
+    expect(readResponse.readState).toEqual(readState)
+    expect(readResponse.thread.turns.map(turn => turn.id)).toEqual(['first', 'last'])
+    expect(findActiveTurn(readResponse.thread)?.id).toBe('last')
+    expect(readResponse.historyPage?.nextCursor).toBe('more')
+    expect(request).toHaveBeenCalledTimes(3)
+  })
+
+  it('opens a specified window, paging only within its summary turns and deferring explicitly marked items', async () => {
+    const turn = { ...makeTurn('first', 'completed'), itemsView: 'summary' }
+    const saved = { turnId: turn.id, item: { id: 'c', type: 'commandExecution', aggregatedOutput: null } }
+    const inline = { turnId: turn.id, item: { id: 'm', type: 'mcpToolCall', result: null } }
+    const request = vi.fn()
+      .mockResolvedValueOnce({ data: [turn, turn], nextCursor: '' })
+      .mockResolvedValueOnce({ data: [{ ...saved, outputDeferred: true }], nextCursor: 'item-page' })
+      .mockResolvedValueOnce({ data: [inline], nextCursor: null })
+    const window = await readTurnWindow({ request }, 'paged', 'turn-page')
+    expect(request).toHaveBeenNthCalledWith(1, 'thread/turns/list', expect.objectContaining({ cursor: 'turn-page' }))
+    expect(request).toHaveBeenLastCalledWith('thread/items/list', {
+      threadId: 'paged', turnId: 'first', cursor: 'item-page', sortDirection: 'asc', limit: 100,
+      deferOutput: { commandExecution: true, mcpToolCall: true }
+    })
+    expect(window.nextCursor).toBeNull()
+    expect(window.turns).toHaveLength(1)
+    expect(window.turns[0]?.items).toEqual([
+      { ...saved.item, deferredOutput: { threadId: 'paged', turnId: 'first', itemId: 'c' } },
+      inline.item
+    ])
+  })
+
+  it('does not install partial results or request full history for repeated item cursors or transient failures', async () => {
+    const turn = { ...makeTurn('last', 'completed'), itemsView: 'summary' }
+    const request = vi.fn()
+      .mockResolvedValueOnce({ data: [turn], nextCursor: 'earlier' })
+      .mockResolvedValue({ data: [], nextCursor: 'loop' })
+    await expect(readTurnWindow({ request }, 'paged')).rejects.toThrow('repeated an item history cursor')
+    expect(request).toHaveBeenCalledTimes(3)
+    request.mockResolvedValueOnce({ data: [turn] }).mockRejectedValueOnce(new Error('Connection closed'))
+    await expect(readTurnWindow({ request }, 'paged')).rejects.toThrow('Connection closed')
+    expect(request).toHaveBeenCalledTimes(5)
+  })
+
+  it('retries just the requested window when scoped output deferral is unsupported', async () => {
+    const turn = makeTurn('first', 'completed')
+    const request = vi.fn()
+      .mockResolvedValueOnce({ data: [{ ...turn, itemsView: 'summary' }] })
+      .mockRejectedValueOnce(new Error('unknown field `deferOutput`'))
+      .mockResolvedValueOnce({ data: [turn], nextCursor: null })
+    await expect(readTurnWindow({ request }, 'paged', 'anchor')).resolves.toEqual({ turns: [turn], nextCursor: null })
+    expect(request).toHaveBeenLastCalledWith('thread/turns/list', {
+      threadId: 'paged', cursor: 'anchor', itemsView: 'full', limit: 20, sortDirection: 'desc'
+    })
+  })
+
+  it('recovers the active turn from a bounded resume when persistence lags behind on reconnect', async () => {
+    const active = makeTurn('active', 'inProgress')
+    const thread = { id: 'paged', historyMode: 'paginated', turns: [], status: { type: 'active' } }
+    const request = vi.fn()
+      .mockResolvedValueOnce({ thread, initialTurnsPage: { data: [active] } })
+      .mockResolvedValueOnce({ thread })
+      .mockResolvedValueOnce({ data: [], nextCursor: null })
+    const client = { request, connect: vi.fn(), reconnect: vi.fn() }
+    const result = await resumeThreadStreamAfterReactivation(client, { threadId: 'paged' })
+    expect(resolveHydratedActiveTurn({
+      readThread: result.readResponse.thread, resumeThread: result.resumeResponse.thread
+    })).toEqual(active)
+    expect(request).not.toHaveBeenCalledWith('thread/read', expect.objectContaining({ includeTurns: true }))
+  })
+
+  it('supports strict legacy resume parameters and servers without turn pagination', async () => {
+    const thread = { id: 'paged', historyMode: 'paginated', turns: [] }
+    const request = vi.fn()
+      .mockRejectedValueOnce(new Error('unknown field `initialTurnsPage`'))
+      .mockResolvedValueOnce({ thread })
+      .mockResolvedValueOnce({ thread })
+      .mockRejectedValueOnce(Object.assign(new Error('Unavailable'), { code: -32601 }))
+      .mockResolvedValueOnce({ thread: { ...thread, turns: [makeTurn('first', 'completed')] } })
+    const { readResponse } = await hydrateThreadView({ request }, { threadId: thread.id }, { resume: true })
+    expect(request).toHaveBeenNthCalledWith(2, 'thread/resume', { threadId: thread.id })
+    expect(request).toHaveBeenLastCalledWith('thread/read', { threadId: thread.id, includeTurns: true })
+    expect(readResponse.thread.turns).toHaveLength(1)
+  })
+
   it('reattaches a voice-owned thread view without resuming its runtime', async () => {
     const readResponse = { thread: { id: 'thread-voice', turns: [] } } as unknown as ThreadReadResponse
     const client = {
-      request: vi.fn(async () => readResponse)
+      request: vi.fn().mockResolvedValue(readResponse)
     }
 
     await expect(hydrateThreadView(client, {
@@ -415,8 +517,11 @@ describe('thread reactivation policy', () => {
       readResponse
     })
 
-    expect(client.request).toHaveBeenCalledOnce()
-    expect(client.request).toHaveBeenCalledWith('thread/read', {
+    expect(client.request).toHaveBeenNthCalledWith(1, 'thread/read', {
+      threadId: 'thread-voice',
+      includeTurns: false
+    })
+    expect(client.request).toHaveBeenNthCalledWith(2, 'thread/read', {
       threadId: 'thread-voice',
       includeTurns: true
     })
