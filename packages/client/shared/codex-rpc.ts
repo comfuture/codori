@@ -496,7 +496,7 @@ export class CodexRpcClient {
       this.pending.delete(payload.id)
 
       if (payload.error) {
-        pending.reject(new Error(payload.error.message))
+        pending.reject(Object.assign(new Error(payload.error.message), { code: payload.error.code }))
         return
       }
 

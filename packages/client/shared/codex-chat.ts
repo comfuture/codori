@@ -1,3 +1,4 @@
+import type { DeferredOutput, HistoryItem } from './thread-history'
 import type { MessagePhase } from './generated/codex-app-server/MessagePhase'
 import type { MemoryCitation } from './generated/codex-app-server/v2/MemoryCitation'
 import type { Thread } from './generated/codex-app-server/v2/Thread'
@@ -84,6 +85,7 @@ export type WebSearchStatus = 'inProgress' | 'completed' | 'failed'
 export type ItemData =
   | {
       kind: 'command_execution'
+      deferredOutput?: DeferredOutput
       item: CommandExecutionItem
     }
   | {
@@ -93,6 +95,7 @@ export type ItemData =
     }
   | {
       kind: 'mcp_tool_call'
+      deferredOutput?: DeferredOutput
       item: McpToolCallItem
       progressMessages?: string[]
     }
@@ -172,6 +175,8 @@ export type ChatPart =
 
 export type ChatMessage = {
   id: string
+  turnId?: string
+  redacted?: boolean
   role: 'user' | 'assistant' | 'system'
   pending?: boolean
   delivery?: Extract<ThreadItem, { type: 'agentMessage' }>['delivery']
@@ -675,7 +680,7 @@ export const canDisplayAgentMessage = (item: Extract<ThreadItem, { type: 'agentM
 }
 
 export const itemToMessages = (
-  item: ThreadItem,
+  item: HistoryItem,
   options: ItemToMessagesOptions = {}
 ): ChatMessage[] => {
   switch (item.type) {
@@ -694,6 +699,7 @@ export const itemToMessages = (
         // Replace any streamed draft under the same ID, including its questions.
         return [{
           id: item.id,
+          redacted: true,
           role: 'assistant',
           parts: [{
             type: 'text',
@@ -771,6 +777,7 @@ export const itemToMessages = (
           type: ITEM_PART,
           data: {
             kind: 'command_execution',
+            ...(item.deferredOutput ? { deferredOutput: item.deferredOutput } : {}),
             item
           }
         }]
@@ -797,6 +804,7 @@ export const itemToMessages = (
           type: ITEM_PART,
           data: {
             kind: 'mcp_tool_call',
+            ...(item.deferredOutput ? { deferredOutput: item.deferredOutput } : {}),
             item
           }
         }]
@@ -903,14 +911,14 @@ const turnHasAgentMessageWithReviewOutput = (turn: Turn, reviewOutput: string) =
     && hasSameReviewOutputText(item.text, reviewOutput)
   )
 
-export const threadToMessages = (thread: Thread) =>
+export const threadToMessages = (thread: Pick<Thread, 'turns' | 'historyMode'>) =>
   thread.turns.flatMap((turn) =>
     turn.items.flatMap((item) => {
       if (item.type === 'userMessage' && shouldHideReviewBootstrapUserMessage(item, turn)) {
         return []
       }
 
-      return itemToMessages(item, {
+      const messages = itemToMessages(item, {
         includeReviewOutput: item.type === 'exitedReviewMode'
           ? !turnHasAgentMessageWithReviewOutput(turn, item.review)
           : undefined,
@@ -923,8 +931,86 @@ export const threadToMessages = (thread: Thread) =>
               : 'completed')
           : undefined
       })
+      return thread.historyMode === 'paginated'
+        ? messages.map(message => ({ ...message, turnId: turn.id }))
+        : messages
     })
   )
+
+// IDs from live notifications may arrive before their turn is persisted.
+// Keep existing instances on overlap, including optimistic messages and deltas.
+export const prependHistoryMessages = (existing: ChatMessage[], earlier: ChatMessage[], boundary?: string) => {
+  const ids = new Set(existing.map(message => message.id))
+  // A long disconnect can leave a gap between two windows. Insert each run of
+  // missing items just before its next known neighbour, preserving live rows.
+  const insertions = new Map<string | undefined, ChatMessage[]>()
+  const inserted = new Set<string>()
+  let next = boundary && ids.has(boundary) ? boundary : undefined
+  for (let index = earlier.length - 1; index >= 0; index--) {
+    const message = earlier[index]!
+    if (ids.has(message.id)) {
+      next = message.id
+      continue
+    }
+    if (inserted.has(message.id)) continue
+    inserted.add(message.id)
+    const run = insertions.get(next) ?? []
+    run.push(message)
+    insertions.set(next, run)
+  }
+  const result = (insertions.get(undefined) ?? []).reverse()
+  for (const message of existing) {
+    const run = insertions.get(message.id)
+    if (run) result.push(...run.reverse())
+    result.push(message)
+  }
+  return result
+}
+
+export const reconcileHistoryMessages = (
+  before: ChatMessage[],
+  current: ChatMessage[],
+  snapshot: ChatMessage[]
+) => {
+  const baseline = new Map(before.map(message => [message.id, message]))
+  const live = new Map(current.map(message => [message.id, message]))
+  const ids = new Set(snapshot.map(message => message.id))
+  const refreshed = snapshot.map(message => {
+    const local = live.get(message.id)
+    if (!local || message.redacted) return message
+    if (local.redacted || (!local.pending && message.pending)) return local
+    const original = baseline.get(message.id)
+    const previous = original?.parts[0]
+    const received = local.parts[0]
+    const saved = message.parts[0]
+    if (local.pending && received?.type === 'text' && saved?.type === 'text') {
+      if (received.text.startsWith(saved.text)) return local
+      // An in-flight reconnect may recover B while delta C has already turned
+      // baseline A into AC. Append only the suffix absent from the snapshot.
+      if (local !== original && previous?.type === 'text'
+        && received.text.startsWith(previous.text) && saved.text.startsWith(previous.text)) {
+        const delta = received.text.slice(previous.text.length)
+        if (saved.text.endsWith(delta) || saved.text.startsWith(received.text)) return message
+        return { ...local, parts: [{ ...received, text: saved.text + delta }, ...local.parts.slice(1)] }
+      }
+    }
+    if (local !== original) return local
+    return message
+  })
+  const earlier: ChatMessage[] = []
+  const tail: ChatMessage[] = []
+  const contiguous = current.some(message => ids.has(message.id))
+  let overlap = false
+  for (const message of current) {
+    if (ids.has(message.id)) {
+      overlap = true
+      continue
+    }
+    if (overlap || (!contiguous && !baseline.has(message.id))) tail.push(message)
+    else earlier.push(message)
+  }
+  return [...earlier, ...refreshed, ...tail]
+}
 
 export const findLatestPlanTurnId = (turns: Turn[]) => {
   for (let index = turns.length - 1; index >= 0; index -= 1) {
