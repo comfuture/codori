@@ -498,7 +498,8 @@ export class CodexRpcClient {
 
       if (payload.error) {
         const { data, code, message } = payload.error
-        pending.reject(Object.assign(new Error(structuredProviderError(data) ?? message), { code }))
+        const details = isObjectRecord(data) && data.reason === 'readStateConflict' ? { code, data } : { code }
+        pending.reject(Object.assign(new Error(structuredProviderError(data) ?? message), details))
         return
       }
 
