@@ -51,8 +51,6 @@ const microphoneDisabled = computed(() =>
   || props.sessionState === 'stopping'
 )
 
-const showStatus = computed(() => sessionActive.value || props.sessionState === 'connected')
-
 const statusLabel = computed(() => {
   if (props.activeElsewhere) {
     return 'Voice session active in another thread'
@@ -160,7 +158,7 @@ const handleClick = () => {
 </script>
 
 <template>
-  <div class="flex min-w-0 flex-wrap items-center gap-2">
+  <div class="contents">
     <UTooltip :text="microphoneLabel">
       <span
         class="inline-flex shrink-0 rounded-full"
@@ -177,57 +175,59 @@ const handleClick = () => {
           :disabled="microphoneDisabled"
           :aria-label="microphoneLabel"
           :aria-pressed="microphoneEnabled"
-          class="size-11 shrink-0 justify-center rounded-full border border-default/70 md:size-8"
+          class="size-10 shrink-0 justify-center rounded-full md:size-8"
           :ui="{ leadingIcon: 'size-4', base: 'px-0' }"
           @click="handleClick"
         />
       </span>
     </UTooltip>
 
-    <UTooltip
-      v-if="sessionActive && !activeElsewhere"
-      :text="outputMuted ? 'Unmute remote speech' : 'Mute remote speech'"
-    >
-      <UButton
-        type="button"
-        color="neutral"
-        variant="ghost"
-        size="sm"
-        :icon="outputMuted ? 'i-lucide-volume-x' : 'i-lucide-volume-2'"
-        :aria-label="autoplayBlocked ? 'Play and unmute remote speech' : outputMuted ? 'Unmute remote speech' : 'Mute remote speech'"
-        :aria-pressed="outputMuted"
-        class="size-11 shrink-0 justify-center rounded-full border border-default/70 md:size-8"
-        :ui="{ leadingIcon: 'size-4', base: 'px-0' }"
-        @click="emit('toggle-output')"
-      />
-    </UTooltip>
-
-    <UTooltip
-      v-if="sessionActive"
-      :text="sessionKind === 'preview' ? 'Stop voice preview' : 'Stop voice session'"
-    >
-      <UButton
-        type="button"
-        color="error"
-        variant="ghost"
-        size="sm"
-        icon="i-lucide-square"
-        :aria-label="sessionKind === 'preview' ? 'Stop voice preview' : 'Stop voice session'"
-        class="size-11 shrink-0 justify-center rounded-full border border-default/70 md:size-8"
-        :ui="{ leadingIcon: 'size-4', base: 'px-0' }"
-        @click="emit('stop')"
-      />
-    </UTooltip>
-
     <div
-      v-if="showStatus"
-      class="min-w-32 max-w-full text-xs leading-5 text-toned"
-      aria-live="polite"
-      aria-atomic="true"
+      v-if="sessionActive"
+      role="group"
+      aria-label="Voice session"
+      class="col-span-full row-start-1 flex min-w-0 items-center gap-1 border-b border-default/60 pb-1 pl-2"
     >
-      <div class="font-medium text-default">
+      <div
+        class="min-w-0 flex-1 text-xs leading-5 text-toned [overflow-wrap:anywhere]"
+        aria-live="polite"
+        aria-atomic="true"
+      >
         {{ statusLabel }}
       </div>
+      <UTooltip
+        v-if="!activeElsewhere"
+        :text="outputMuted ? 'Unmute remote speech' : 'Mute remote speech'"
+      >
+        <UButton
+          type="button"
+          color="neutral"
+          variant="ghost"
+          size="sm"
+          :icon="outputMuted ? 'i-lucide-volume-x' : 'i-lucide-volume-2'"
+          :aria-label="autoplayBlocked ? 'Play and unmute remote speech' : outputMuted ? 'Unmute remote speech' : 'Mute remote speech'"
+          :aria-pressed="outputMuted"
+          class="size-10 shrink-0 justify-center rounded-full md:size-8"
+          :ui="{ leadingIcon: 'size-4', base: 'px-0' }"
+          @click="emit('toggle-output')"
+        />
+      </UTooltip>
+
+      <UTooltip
+        :text="sessionKind === 'preview' ? 'Stop voice preview' : 'Stop voice session'"
+      >
+        <UButton
+          type="button"
+          color="error"
+          variant="ghost"
+          size="sm"
+          icon="i-lucide-square"
+          :aria-label="sessionKind === 'preview' ? 'Stop voice preview' : 'Stop voice session'"
+          class="size-10 shrink-0 justify-center rounded-full md:size-8"
+          :ui="{ leadingIcon: 'size-4', base: 'px-0' }"
+          @click="emit('stop')"
+        />
+      </UTooltip>
     </div>
   </div>
 </template>
