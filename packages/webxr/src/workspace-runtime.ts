@@ -1,3 +1,4 @@
+import { canDisplayAgentMessage } from '@codori/client/shared/codex-chat'
 import {
   notificationThreadId,
   notificationTurnId,
@@ -324,7 +325,7 @@ export class WorkspaceRuntime {
     this.activeTurnId = [...response.thread.turns].reverse().find(turn => turn.status === 'inProgress')?.id ?? null
     for (const turn of response.thread.turns) {
       for (const item of turn.items) {
-        if (item.type === 'agentMessage' && item.questions?.length) {
+        if (item.type === 'agentMessage' && canDisplayAgentMessage(item) && item.questions?.length) {
           this.asyncQuestions.receive(item.id, item.questions, false)
         }
       }
@@ -515,7 +516,7 @@ export class WorkspaceRuntime {
       case 'item/completed':
         if (notification.method === 'item/completed') {
           const item = (notification.params as { item?: import('@codori/client/shared/generated/codex-app-server/v2').ThreadItem }).item
-          if (item?.type === 'agentMessage' && item.questions?.length) {
+          if (item?.type === 'agentMessage' && canDisplayAgentMessage(item) && item.questions?.length) {
             this.asyncQuestions.receive(item.id, item.questions)
           }
         }

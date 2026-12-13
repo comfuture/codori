@@ -120,6 +120,7 @@ import { chatTranscriptRootClass } from '../utils/chat-transcript-density'
 import { routePromptKeydownCapture } from '../utils/prompt-keydown'
 import {
   ITEM_PART,
+  canDisplayAgentMessage,
   eventToMessage,
   findLatestCompletedPlanTurnId,
   findLatestPlanTurnId,
@@ -3733,7 +3734,7 @@ const applyItemCompletedNotification = (notification: CodexRpcNotification) => {
   }
   if (params.item.type === 'agentMessage') {
     messages.value = removeSyntheticReviewOutputMessagesInLatestTurn(messages.value, params.item.text)
-    if (params.item.questions?.length) {
+    if (canDisplayAgentMessage(params.item) && params.item.questions?.length) {
       asyncAnswerError.value = null
       asyncQuestions.receive({ id: params.item.id, questions: params.item.questions }, notificationTurnId(notification))
     }

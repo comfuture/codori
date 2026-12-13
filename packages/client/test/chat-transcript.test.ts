@@ -125,6 +125,28 @@ describe('chat transcript stability', () => {
     }
   })
 
+  it('replaces streamed text and questions when a completed answer is hidden or blocked', () => {
+    const item = asAgentMessageItem({
+      id: 'answer', text: 'original answer', questions: [{ title: 'original question', options: null }]
+    })
+    const draft = itemToMessages(item)
+    for (const display of [
+      { version: 1, mode: 'hide', replacement: { kind: 'wellbeingPromptHelpline' } },
+      { version: 1, mode: 'block', reason: { kind: 'cyber' } }
+    ] as const) {
+      const [message] = itemToMessages({
+        ...item, moderation: { moderated: true, display, promptWellbeingResults: null }
+      })
+      expect(message?.id).toBe(item.id)
+      expect(JSON.stringify(replaceStreamingMessage(draft, message!))).not.toContain('original')
+    }
+    expect(itemToMessages({
+      ...item, moderation: {
+        moderated: false, display: { version: 1, mode: 'show', trustedContacts: 'skip' }, promptWellbeingResults: null
+      }
+    })).toEqual(draft)
+  })
+
   it('preserves asynchronous agent-message delivery for rendering', () => {
     expect(itemToMessages(asAgentMessageItem({
       id: 'agent-async-1',

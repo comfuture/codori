@@ -1,3 +1,4 @@
+import { canDisplayAgentMessage } from '~~/shared/codex-chat'
 import type { CodexRpcNotification } from '~~/shared/codex-rpc'
 
 export type ActivityNotificationCandidate = {
@@ -9,23 +10,20 @@ export type ActivityNotificationCandidate = {
 
 export type ActivityNotificationSurface = 'none' | 'toast' | 'system'
 
-const asRecord = (value: unknown): Record<string, unknown> | null =>
-  typeof value === 'object' && value !== null && !Array.isArray(value)
-    ? value as Record<string, unknown>
-    : null
-
 export const extractActivityNotificationCandidate = (
   notification: CodexRpcNotification
 ): ActivityNotificationCandidate | null => {
   if (notification.method !== 'item/completed') {
     return null
   }
-  const params = asRecord(notification.params)
-  const item = asRecord(params?.item)
+  const params = notification.params
+  const item = params?.item
   if (
     !params
     || item?.type !== 'agentMessage'
+    || !canDisplayAgentMessage(item)
     || item.phase === 'commentary'
+    || item.phase === 'partial_answer'
     || typeof params.threadId !== 'string'
     || typeof params.turnId !== 'string'
     || typeof item.id !== 'string'
