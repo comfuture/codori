@@ -51,12 +51,14 @@ import {
   withPromptControlsTimeout
 } from '../utils/prompt-controls-readiness'
 import {
+  shouldLoadEarlier,
   resolveChatScrollPinnedState,
   type ChatScrollMetrics
 } from '../utils/chat-scroll'
 import {
   createThreadReactivationRecoveryCoordinator,
   hydrateThreadView,
+  pendingHistoryNotifications,
   isConstrainedBrowserRequiringDeferredSync,
   isActiveTurnStatus,
   recoverThreadAfterReactivation,
@@ -65,7 +67,9 @@ import {
   shouldAttemptThreadReactivationSync,
   type ThreadReactivationReason
 } from '../utils/thread-reactivation'
+import { useTranscriptHistory } from '../composables/useTranscriptHistory'
 import { provideDeferredToolOutput } from '../composables/useDeferredToolOutput'
+import type { HistorySnapshot } from '~~/shared/thread-history'
 import { useChatAttachments, type DraftAttachment } from '../composables/useChatAttachments'
 import { useComposerHighlights } from '../composables/useComposerHighlights'
 import { useChatGoalWorkflow } from '../composables/useChatGoalWorkflow'
@@ -131,7 +135,6 @@ import {
   itemToMessages,
   removeSyntheticReviewOutputMessagesInLatestTurn,
   replaceStreamingMessage,
-  threadToMessages,
   upsertStreamingMessage,
   type ChatMessage,
   type ChatPart,
@@ -799,6 +802,8 @@ const showScrollToBottomLink = computed(() =>
 const showWelcomeState = computed(() =>
   messages.value.length === 0
   && !isBusy.value
+  && !historyCursor.value
+  && !historyError.value
   && (
     isChatSessionWorkspace.value
     || (!routeThreadId.value && !activeThreadId.value)
@@ -1620,7 +1625,7 @@ const restoreHydratedLiveStreamTurn = (
   activeTurnId: string
 ) => {
   setLiveStreamTurnId(liveStream, activeTurnId)
-
+  liveStream.bufferedNotifications = pendingHistoryNotifications(liveStream.bufferedNotifications, messages.value)
   replayBufferedNotifications(liveStream)
 
   return session.liveStream === liveStream ? liveStream.turnId : null
@@ -2754,6 +2759,15 @@ const {
   rebuildSubagentPanelsFromThread,
   applySubagentNotification
 } = subagentPanelsController
+const history = useTranscriptHistory({
+  getClient: getRuntimeClient,
+  threadId: activeThreadId,
+  viewport: scrollViewport,
+  messages,
+  pinned: pinnedToBottom,
+  discoverEarlierSubagents: subagentPanelsController.discoverEarlierSubagents
+})
+const { cursor: historyCursor, loading: loadingHistory, error: historyError } = history
 
 const isBusy = computed(() =>
   isWorkflowBusy.value
@@ -2963,6 +2977,15 @@ const updatePinnedState = () => {
   lastScrollMetrics = currentMetrics
 }
 
+const onTranscriptScroll = () => {
+  const previous = lastScrollMetrics
+  history.releaseOnScroll()
+  updatePinnedState()
+  if (!historyError.value && lastScrollMetrics && shouldLoadEarlier(lastScrollMetrics, previous)) {
+    void history.loadEarlier()
+  }
+}
+
 const scrollToBottom = (behavior: ScrollBehavior = 'auto') => {
   const viewport = scrollViewport.value
   if (!viewport) {
@@ -3037,6 +3060,7 @@ const scheduleScrollToBottom = async (behavior: ScrollBehavior = 'auto') => {
 }
 
 const maintainBottomScrollIfPinned = () => {
+  history.restorePosition()
   updatePinnedState()
   if (pinnedToBottom.value) {
     void scheduleScrollToBottom('auto')
@@ -3085,40 +3109,61 @@ const rememberThreadLastTurnStatus = (
   }
 }
 
-const syncThreadSnapshot = (thread: Thread) => {
-  activeThreadId.value = thread.id
-  const lastTurnStatus = thread.turns.at(-1)?.status
-  rememberThreadLastTurnStatus(thread.id, lastTurnStatus)
-  threadQueue.restoreFromTurnStatus(lastTurnStatus)
+let lifecycleVersion = 0
+const syncThreadSnapshot = (response: HistorySnapshot, before: ChatMessage[], version: number) => {
+  const { thread } = response
+  if (thread.id !== activeThreadId.value) throw new Error('Codex returned history for a different thread.')
+  history.sync(response, before)
+  if (pinnedToBottom.value) void scheduleScrollToBottom('auto')
   threadTitle.value = resolveThreadSummaryTitle(thread)
   syncThreadSummary(thread)
   syncChatSessionTitleFromThread(thread)
-  messages.value = threadToMessages(thread)
-  latestPlanTurnId.value = findLatestPlanTurnId(thread.turns)
+  rebuildSubagentPanelsFromThread(thread)
+  // A queue read on a cold runtime can race thread/resume.
+  if (threadQueueError.value) void threadQueue.refresh()
+  if (version !== lifecycleVersion) return false
+  const lastTurnStatus = thread.turns.at(-1)?.status
+  rememberThreadLastTurnStatus(thread.id, lastTurnStatus)
+  threadQueue.restoreFromTurnStatus(lastTurnStatus)
+  const latest = thread.turns.slice(-1)
+  latestPlanTurnId.value = findLatestPlanTurnId(latest)
+  const question = latest[0]?.items.findLast(item => item.type === 'agentMessage' || item.type === 'userMessage')
+  if (question?.type === 'agentMessage' && canDisplayAgentMessage(question) && question.questions?.length) {
+    asyncQuestions.receive({ id: question.id, questions: question.questions }, latest[0]?.id ?? null)
+  }
   maybeQueuePlanImplementationPrompt({
     threadId: thread.id,
-    turnId: findLatestCompletedPlanTurnId(thread.turns),
+    turnId: findLatestCompletedPlanTurnId(latest),
     turnStatus: 'completed'
   })
-  rebuildSubagentPanelsFromThread(thread)
+  return true
 }
 
 const hydrateThread = async (threadId: string) => {
   const hydratePromise = (async () => {
     const requestVersion = loadVersion.value + 1
     loadVersion.value = requestVersion
+    if (activeThreadId.value !== threadId) {
+      history.reset()
+      clearLiveStream()
+      messages.value = []
+      subagentPanels.value = []
+      pinnedToBottom.value = true
+      lastScrollMetrics = null
+    }
+    const before = messages.value.slice()
     error.value = null
     tokenUsage.value = null
     latestPlanTurnId.value = null
 
     try {
       await ensureProjectRuntime()
+      if (loadVersion.value !== requestVersion) return
       const client = getRuntimeClient()
       activeThreadId.value = threadId
+      const version = lifecycleVersion
 
-      const existingLiveStream = session.liveStream
-
-      if (existingLiveStream && existingLiveStream.threadId !== threadId) {
+      if (session.liveStream && session.liveStream.threadId !== threadId) {
         clearLiveStream()
       }
 
@@ -3160,13 +3205,13 @@ const hydrateThread = async (threadId: string) => {
         }
       )
 
-      if (loadVersion.value !== requestVersion) {
+      if (loadVersion.value !== requestVersion || activeThreadId.value !== threadId) {
         return
       }
 
       refreshWorkspaceGitBranchesInBackground('thread/resume')
-      syncThreadSnapshot(response.thread)
       realtimeVoiceContextEpoch.value += 1
+      if (!syncThreadSnapshot(response, before, version)) return
       markAwaitingAssistantOutput(false)
       const activeTurn = resolveHydratedActiveTurn({
         readThread: response.thread,
@@ -3198,6 +3243,7 @@ const hydrateThread = async (threadId: string) => {
 
       status.value = 'streaming'
     } catch (caughtError) {
+      if (loadVersion.value !== requestVersion) return
       clearLiveStream()
       const errorMessage = caughtError instanceof Error ? caughtError.message : String(caughtError)
       if (workspaceKind === 'chat' && /no rollout found for thread id/i.test(errorMessage)) {
@@ -3241,12 +3287,17 @@ const performActiveThreadReactivation = async (reason: ThreadReactivationReason)
     return true
   }
 
+  const requestVersion = loadVersion.value
+  const before = messages.value.slice()
+  const version = lifecycleVersion
+  const stale = () => activeThreadId.value !== threadId || loadVersion.value !== requestVersion
   const client = getRuntimeClient()
   const shouldReconcileThread = hasPotentiallyMissedThreadOutput()
   lastThreadReactivationSyncAt = Date.now()
 
   try {
     await ensureProjectRuntime()
+    if (stale()) return true
     if (!shouldReconcileThread) {
       await recoverThreadAfterReactivation(
         client,
@@ -3260,6 +3311,7 @@ const performActiveThreadReactivation = async (reason: ThreadReactivationReason)
     }
 
     await ensureObservedThreadSubscription()
+    if (stale()) return true
 
     const { resumeResponse, readResponse } = await runThreadHydrationWithoutPromptControlsGate(
       ensurePromptControlsReady,
@@ -3275,7 +3327,7 @@ const performActiveThreadReactivation = async (reason: ThreadReactivationReason)
         return recoveredThread
       },
       ({ resumeResponse }) => {
-        if (activeThreadId.value !== threadId) {
+        if (stale()) {
           return
         }
 
@@ -3286,12 +3338,12 @@ const performActiveThreadReactivation = async (reason: ThreadReactivationReason)
         )
       }
     )
-    if (activeThreadId.value !== threadId) {
+    if (stale()) {
       return true
     }
 
     refreshWorkspaceGitBranchesInBackground('thread/resume')
-    syncThreadSnapshot(readResponse.thread)
+    if (!syncThreadSnapshot(readResponse, before, version)) return true
     markAwaitingAssistantOutput(false)
     lastWorkspaceDeactivatedAt = null
 
@@ -3300,6 +3352,7 @@ const performActiveThreadReactivation = async (reason: ThreadReactivationReason)
       resumeThread: resumeResponse.thread
     })
     const liveStream = await ensureObservedThreadSubscription()
+    if (stale() || version !== lifecycleVersion) return true
     const activeTurnId = activeTurn?.id ?? null
 
     if (!activeTurnId) {
@@ -3335,7 +3388,7 @@ const performActiveThreadReactivation = async (reason: ThreadReactivationReason)
     }
     return true
   } catch (caughtError) {
-    if (activeThreadId.value !== threadId) {
+    if (stale()) {
       return true
     }
 
@@ -3401,6 +3454,8 @@ const syncActiveThreadAfterReactivation = (reason: ThreadReactivationReason) => 
 }
 
 const resetDraftThread = () => {
+  loadVersion.value++
+  history.reset()
   clearLiveStream()
   session.pendingLiveStream = null
   activeThreadId.value = null
@@ -3660,8 +3715,8 @@ const applyTurnStartedNotification = (
   })) {
     return
   }
+  lifecycleVersion++
   rememberThreadLastTurnStatus(threadId, 'inProgress')
-  threadQueue.markTurnStarted()
 
   if (threadId && shouldResetThreadPlanForTurn(threadId, nextTurnId)) {
     clearThreadPlanState(threadId)
@@ -3755,7 +3810,8 @@ const applyTerminalNotification = (
   }
   clearLiveStream(new Error(messageText))
   rememberThreadLastTurnStatus(liveStream?.threadId ?? activeThreadId.value, 'failed')
-  threadQueue.markTurnCompleted('failed')
+  lifecycleVersion++
+  if (kind === 'stream.error') threadQueue.markTurnCompleted('failed')
   error.value = messageText
   status.value = 'error'
 }
@@ -3764,6 +3820,7 @@ const applyTurnCompletedNotification = (
   notification: CodexRpcNotification,
   liveStream: LiveStream | null
 ) => {
+  lifecycleVersion++
   const turnStatus = notificationTurnStatus(notification)
   rememberThreadLastTurnStatus(
     notificationThreadId(notification) ?? liveStream?.threadId ?? activeThreadId.value,
@@ -3785,7 +3842,6 @@ const applyTurnCompletedNotification = (
   error.value = null
   status.value = 'ready'
   completeLiveStreamTurn(liveStream)
-  threadQueue.markTurnCompleted(turnStatus)
 }
 const applyNotification = (notification: CodexRpcNotification) => {
   const liveStream = currentLiveStream()
@@ -4658,7 +4714,7 @@ const ensureRuntimeSubscriptions = () => {
   releaseServerRequestHandler = client.setServerRequestHandler(handleServerRequest)
   releaseRuntimeNotificationSubscription = client.subscribe((notification) => {
     const lifecycleThreadId = notificationThreadId(notification)
-    if (lifecycleThreadId === activeThreadId.value) {
+    if (lifecycleThreadId && lifecycleThreadId === activeThreadId.value) {
       if (notification.method === 'turn/started') {
         asyncQuestions.turnStarted(notificationTurnId(notification))
         rememberThreadLastTurnStatus(lifecycleThreadId, 'inProgress')
@@ -4823,6 +4879,8 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  loadVersion.value++
+  history.reset()
   threadQueue.dispose()
   if (realtimeVoiceSessionKind.value === 'preview'
     && ownsRealtimeVoiceSession.value) {
@@ -4862,6 +4920,12 @@ useRealtimeVoiceCapabilityLifecycle({
     realtimeVoiceCapabilityRequest += 1
   },
   refreshThreadCapability: async (threadId) => {
+    // Hydration triggers a context refresh once thread/resume has finished.
+    if (pendingThreadHydration) {
+      const epoch = realtimeVoiceContextEpoch.value
+      await pendingThreadHydration
+      if (epoch !== realtimeVoiceContextEpoch.value) return
+    }
     if (activeThreadId.value === threadId) {
       await refreshRealtimeVoiceCapability(threadId)
     }
@@ -5303,7 +5367,7 @@ watch(
     <div
       ref="scrollViewport"
       class="min-h-0 flex-1 overflow-y-auto"
-      @scroll="updatePinnedState"
+      @scroll="onTranscriptScroll"
     >
       <div
         v-if="showWelcomeState"
@@ -5395,6 +5459,26 @@ watch(
         ref="transcriptContentRef"
         class="min-h-full"
       >
+        <div
+          v-if="historyCursor || historyError"
+          class="flex flex-col items-center gap-1 py-2"
+        >
+          <span
+            v-if="historyError"
+            role="alert"
+            class="text-xs text-error"
+          >{{ historyError }}</span>
+          <UButton
+            v-if="historyCursor"
+            size="sm"
+            color="neutral"
+            variant="ghost"
+            :loading="loadingHistory"
+            @click="history.loadEarlier"
+          >
+            {{ historyError ? 'Retry loading earlier turns' : 'Load earlier turns' }}
+          </UButton>
+        </div>
         <UChatMessages
           :messages="displayMessages"
           :status="chatMessagesStatus"

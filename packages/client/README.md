@@ -12,6 +12,17 @@ pnpm dev
 
 When those variables are omitted, the dashboard uses same-origin `/api/projects/*` and `/api/projects/:id/rpc`.
 
+Paginated threads open at the latest 20 turns. Scroll up or choose **Load
+earlier turns** to load another page. Expand a command or MCP call to fetch
+its saved output. Large results are shown as bounded previews. Legacy threads
+keep their existing storage format.
+
+To open a specific window programmatically, import `readTurnWindow` from
+`@codori/client/shared/thread-history` and call
+`readTurnWindow(workspaceClient, threadId, cursor)`. Omit the cursor for the
+latest page. Each call returns chronological `turns` and an opaque
+`nextCursor` for the next older window in the same workspace and thread.
+
 The client renders the remote server's selected Codex pet from the
 `codori/avatar/*` proxy extension. Completed assistant turns notify only when
 attention is needed: Nuxt UI toast for another thread in an active tab, or an
