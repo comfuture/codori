@@ -16,9 +16,11 @@ import type {
 import {
   createStatusActionRowLayout,
   createStatusQuotaRows,
+  historyActions,
   resolveStatusWindowScale
 } from './status-window-model'
-import { CanvasTextSurface } from './text-surface'
+import { CanvasTextSurface, truncateCanvasText, wrapCanvasText } from './text-surface'
+import { voiceHistoryMessage, type VoiceHistorySnapshot } from '@codori/client/shared/voice-history'
 
 export const STATUS_WINDOW_WIDTH_METERS = 0.24
 export const STATUS_WINDOW_HEIGHT_METERS = 0.32
@@ -200,6 +202,18 @@ const progress = (
   context.fillText(detail, 48, y + 62)
 }
 
+const HISTORY_FONT = '28px Inter, system-ui, sans-serif'
+const HISTORY_LINES = 10
+
+export const captionLines = (context: CanvasRenderingContext2D, history: VoiceHistorySnapshot) => {
+  context.font = HISTORY_FONT
+  return history.captions.flatMap(caption => {
+    const speaker = caption.role === 'user' ? 'You' : 'Assistant'
+    return wrapCanvasText(context, speaker + ' · ' + caption.text, WIDTH_PIXELS - 96)
+      .map(text => ({ text, role: caption.role }))
+  })
+}
+
 export class StatusWindowView {
   readonly group = new Group()
 
@@ -233,6 +247,8 @@ export class StatusWindowView {
   })
 
   private snapshot: StatusWindowSnapshot | null = null
+  private historyLines: ReturnType<typeof captionLines> = []
+  private historyPage = 0
 
   private pressedAction: StatusAction['id'] | null = null
 
@@ -330,7 +346,26 @@ export class StatusWindowView {
     return this.phase === 'open'
   }
 
+  turnHistoryPage(delta: number) {
+    if (!this.snapshot?.history) return
+    this.historyPage += delta
+    this.setSnapshot(this.snapshot)
+  }
+
   setSnapshot(snapshot: StatusWindowSnapshot) {
+    const { history } = snapshot
+    if (history) {
+      if (history !== this.snapshot?.history) {
+        const context = this.canvas.getContext('2d')
+        this.historyLines = context ? captionLines(context, history) : []
+        if (history.selected !== this.snapshot?.history?.selected) this.historyPage = 0
+      }
+      const count = Math.ceil(this.historyLines.length / HISTORY_LINES)
+      this.historyPage = Math.max(0, Math.min(this.historyPage, count - 1))
+      snapshot = { ...snapshot, actions: historyActions(history, this.historyPage, count) }
+    } else {
+      this.historyLines = []
+    }
     this.snapshot = snapshot
     this.reconcileActionHits(snapshot.actions.length)
     snapshot.actions.forEach((action, index) => {
@@ -459,6 +494,29 @@ export class StatusWindowView {
     }
   }
 
+  private renderHistory(context: CanvasRenderingContext2D, history: VoiceHistorySnapshot) {
+    context.fillText('Voice history', 48, 68)
+    context.shadowBlur = 0
+    context.font = '24px Inter, system-ui, sans-serif'
+    context.fillStyle = STATUS_WINDOW_APPEARANCE.muted
+    const session = history.selected
+      ? 'Session ' + (history.sessionIds.indexOf(history.selected) + 1) + ' · ' + history.selected
+      : 'Saved captions'
+    context.fillText(truncateCanvasText(context, session, WIDTH_PIXELS - 96), 48, 110)
+    const start = this.historyPage * HISTORY_LINES
+    context.font = HISTORY_FONT
+    this.historyLines.slice(start, start + HISTORY_LINES).forEach((line, index) => {
+      context.fillStyle = line.role === 'user' ? STATUS_WINDOW_APPEARANCE.accent : STATUS_WINDOW_APPEARANCE.text
+      context.fillText(line.text, 48, 163 + index * 36, WIDTH_PIXELS - 96)
+    })
+    context.font = '23px Inter, system-ui, sans-serif'
+    const count = Math.ceil(this.historyLines.length / HISTORY_LINES)
+    context.fillStyle = STATUS_WINDOW_APPEARANCE.muted
+    context.fillText(voiceHistoryMessage(history) || `Page ${this.historyPage + 1} of ${count}`,
+      48, 542, WIDTH_PIXELS - 96)
+    context.fillText('Saved captions only · Live captions appear separately', 48, 926, WIDTH_PIXELS - 96)
+  }
+
   private render() {
     const context = this.canvas.getContext('2d')
     const snapshot = this.snapshot
@@ -471,6 +529,12 @@ export class StatusWindowView {
     context.shadowBlur = 16
     context.fillStyle = STATUS_WINDOW_APPEARANCE.text
     context.font = '700 42px Inter, system-ui, sans-serif'
+    if (snapshot.history) {
+      this.renderHistory(context, snapshot.history)
+      snapshot.actions.forEach((action, index) => this.renderAction(context, action, index))
+      this.texture.needsUpdate = true
+      return
+    }
     context.fillText('Codex status', 48, 68)
     context.shadowBlur = 0
     context.fillStyle = STATUS_WINDOW_APPEARANCE.muted

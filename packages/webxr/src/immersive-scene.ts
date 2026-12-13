@@ -296,7 +296,11 @@ export class ImmersiveScene {
       onStatusToggle: invocation => this.toggleStatusWindow(invocation),
       onStatusDismiss: () => this.closeStatusWindow(),
       onStatusAction: (action) => {
-        this.closeStatusWindow()
+        if (action === 'history-previous' || action === 'history-next') {
+          this.statusWindow.turnHistoryPage(action === 'history-next' ? 1 : -1)
+          return
+        }
+        if (!action.startsWith('history')) this.closeStatusWindow()
         options.onStatusAction(action)
       },
       onStatusPressedChanged: action => {

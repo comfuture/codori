@@ -8,6 +8,7 @@ import {
   createStatusActions,
   createStatusActionRowLayout,
   createStatusQuotaRows,
+  historyActions,
   mappedMenuButtonIndex,
   resolveStatusContext,
   resolveStatusWindowScale,
@@ -129,6 +130,11 @@ describe('XR status window model', () => {
         checked: null
       }),
       expect.objectContaining({
+        id: 'history',
+        label: 'Voice history',
+        available: true
+      }),
+      expect.objectContaining({
         id: 'reduced-effects',
         presentation: 'toggle',
         checked: true
@@ -139,6 +145,19 @@ describe('XR status window model', () => {
         checked: null
       })
     ])
+  })
+
+  it('only enables valid history navigation and keeps refresh available for pending stores', () => {
+    const history = {
+      status: 'pending' as const, sessionIds: ['a'], selected: 'a',
+      captions: [], scoped: true, hasMore: false
+    }
+    const first = historyActions(history, 0, 2)
+    expect(first.filter(action => action.available).map(action => action.label))
+      .toEqual(['Next page', 'All sessions', 'Refresh', 'Back to status'])
+    const last = historyActions({ ...history, status: 'ready', scoped: false, sessionIds: ['a', 'b'], hasMore: true }, 1, 2)
+    expect(last.filter(action => action.available).map(action => action.label))
+      .toEqual(['Previous page', 'Next session', 'Load more', 'Back to status'])
   })
 
   it('lays out future action rows without a fixed five-action hit contract', () => {
