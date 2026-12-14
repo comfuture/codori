@@ -117,9 +117,10 @@ export const useVisibleReceipt = (options: {
       if (!result) return
       // The server may send the receipt on either side of turn/completed.
       const state = receipt.value
-      if (state && (state.revision === blockedRevision || state.firstUnread?.type === 'threadStart')) return
+      if (state?.firstUnread?.type === 'threadStart') return
+      // Keep the result for the next receipt even when this revision blocks writes.
       liveResult = result
-      if (state?.firstUnread?.type === 'turn') {
+      if (state?.firstUnread?.type === 'turn' && state.revision !== blockedRevision) {
         candidate = { ...result, revision: state.revision }
         check()
       }
