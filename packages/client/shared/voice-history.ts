@@ -184,6 +184,8 @@ export class VoiceHistory {
       this.publish('ready')
     } catch (error) {
       if (revision !== this.revision) return
+      // A rejected continuation cannot be reused. Keep the last completed checkpoint.
+      this.finishWindow()
       this.publish(isUnsupportedHistoryMethod(error) ? 'unsupported' : 'error')
     }
   }
