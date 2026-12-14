@@ -9,7 +9,7 @@ import type { HistorySnapshot } from '../shared/thread-history'
 import { asAgentMessageItem, type ChatMessage } from '../shared/codex-chat'
 import type { CodexRpcClient } from '../shared/codex-rpc'
 
-const setup = (first = 'latest', running = false) => {
+const setup = (first = 'latest', running = false, openFirstOnly = false) => {
   const request = vi.fn().mockResolvedValue({ readState: { revision: 'read', firstUnread: null } })
   const getClient = () => ({ request } as unknown as CodexRpcClient)
   const receipts = createThreadReceipts()
@@ -56,8 +56,11 @@ const setup = (first = 'latest', running = false) => {
     historyPage: { nextCursor: 'older' },
     readState: { revision: 'unread', firstUnread: { type: 'turn', turnId: first } }
   } as unknown as HistorySnapshot
-  history.sync(snapshot, [])
-  delivery.snapshot(snapshot, receipts.begin())
+  const opening = openFirstOnly
+    ? { ...snapshot, thread: { ...snapshot.thread, turns: snapshot.thread.turns.slice(0, 1) } }
+    : snapshot
+  history.sync(opening, [])
+  delivery.snapshot(opening, receipts.begin())
   const show = async (end: number, background = false, markerEnd = -10) => {
     markerBottom = markerEnd
     bottom = end
@@ -92,6 +95,29 @@ it('only acknowledges a visible result with its delivered revision, once', async
   expect(request).toHaveBeenCalledWith('thread/readState/update', {
     threadId: 'thread', operation: { type: 'read' }, expectedRevision: 'unread'
   })
+  wrapper.unmount()
+})
+
+it.each(['before', 'after'])('acknowledges consecutive turns when the second receipt arrives %s completion', async (order) => {
+  const { wrapper, request, show, receipts, messages, finish, finishOld } = setup('first', false, true)
+  await show(420, false, 120)
+  expect(receipts.states.get('thread')?.firstUnread).toBeNull()
+  messages.value = [...messages.value, {
+    id: 'answer', turnId: 'latest', role: 'assistant', parts: [{ type: 'text', text: 'Delivered', state: 'done' }]
+  }]
+  const changed = () => receipts.hydrate('thread', {
+    revision: 'second', firstUnread: { type: 'turn', turnId: 'latest' }
+  })
+  if (order === 'before') changed()
+  finish()
+  await nextTick()
+  if (order === 'after') changed()
+  finishOld()
+  await show(420, false, 120)
+  expect(request).toHaveBeenCalledTimes(1)
+  await show(240)
+  await show(240)
+  expect(request.mock.calls.map(([, params]) => params.expectedRevision)).toEqual(['unread', 'second'])
   wrapper.unmount()
 })
 
