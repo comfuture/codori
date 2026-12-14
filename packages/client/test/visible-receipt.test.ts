@@ -9,7 +9,7 @@ import type { HistorySnapshot } from '../shared/thread-history'
 import { asAgentMessageItem, type ChatMessage } from '../shared/codex-chat'
 import type { CodexRpcClient } from '../shared/codex-rpc'
 
-const setup = (first = 'latest') => {
+const setup = (first = 'latest', running = false) => {
   const request = vi.fn().mockResolvedValue({ readState: { revision: 'read', firstUnread: null } })
   const getClient = () => ({ request } as unknown as CodexRpcClient)
   const receipts = createThreadReceipts()
@@ -17,6 +17,7 @@ const setup = (first = 'latest') => {
   const messages = shallowRef<ChatMessage[]>([])
   const finding = ref(false)
   let bottom = 420
+  let markerBottom = -10
   let hidden = false
   const frame = new Set<FrameRequestCallback>()
   vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => frame.add(callback).size)
@@ -25,6 +26,9 @@ const setup = (first = 'latest') => {
   const viewport = shallowRef({
     getBoundingClientRect: () => ({ top: 10, bottom: 300, left: 0, right: 200 }),
     querySelectorAll: () => [{
+      dataset: { chatMessageId: 'earlier' },
+      getBoundingClientRect: () => ({ height: 60, bottom: markerBottom, left: 10, right: 100 })
+    }, {
       dataset: { chatMessageId: 'answer' },
       getBoundingClientRect: () => ({ height: 60, bottom, left: 10, right: 100 })
     }]
@@ -38,15 +42,24 @@ const setup = (first = 'latest') => {
     return () => h('div')
   }))
   const snapshot = {
-    thread: { id: 'thread', historyMode: 'paginated', turns: [{
-      id: 'latest', status: 'completed', items: [asAgentMessageItem({ id: 'answer', text: 'Delivered' })]
-    }] },
+    thread: {
+      id: 'thread',
+      historyMode: 'paginated',
+      turns: [
+        { id: 'first', status: 'completed', items: [asAgentMessageItem({ id: 'earlier', text: 'First result' })] },
+        {
+          id: 'latest', status: running ? 'inProgress' : 'completed',
+          items: [asAgentMessageItem({ id: 'answer', text: 'Delivered' })]
+        }
+      ]
+    },
     historyPage: { nextCursor: 'older' },
     readState: { revision: 'unread', firstUnread: { type: 'turn', turnId: first } }
   } as unknown as HistorySnapshot
   history.sync(snapshot, [])
   delivery.snapshot(snapshot, receipts.begin())
-  const show = async (end: number, background = false) => {
+  const show = async (end: number, background = false, markerEnd = -10) => {
+    markerBottom = markerEnd
     bottom = end
     hidden = background
     await nextTick()
@@ -55,7 +68,9 @@ const setup = (first = 'latest') => {
     frame.clear()
     await flushPromises()
   }
-  return { wrapper, request, show, receipts, finding, delivery, messages }
+  const finish = () => delivery.completed({ ...snapshot.thread.turns[1]!, status: 'completed' })
+  const finishOld = () => delivery.completed(snapshot.thread.turns[0]!)
+  return { wrapper, request, show, receipts, finding, delivery, messages, finish, finishOld, history }
 }
 
 afterEach(() => {
@@ -91,7 +106,7 @@ it('retains a distant first unread jump and a subsequent manual mark', async () 
 })
 
 it('never retries a conflict even when the refreshed marker is in the viewport', async () => {
-  const { wrapper, request, show, receipts } = setup()
+  const { wrapper, request, show, receipts, finish } = setup()
   request.mockRejectedValueOnce(Object.assign(new Error('Changed'), {
     code: -32600, data: { reason: 'readStateConflict' }
   })).mockResolvedValueOnce({
@@ -99,6 +114,7 @@ it('never retries a conflict even when the refreshed marker is in the viewport',
     readState: { revision: 'changed', firstUnread: { type: 'turn', turnId: 'latest' } }
   })
   await show(220)
+  finish()
   await show(220)
   expect(request.mock.calls.map(([method]) => method)).toEqual(['thread/readState/update', 'thread/read'])
   expect(receipts.states.get('thread')?.revision).toBe('changed')
@@ -110,6 +126,74 @@ it('checks delivery again if a pending acknowledgement was redacted', async () =
   await show(450)
   messages.value = messages.value.map(row => ({ ...row, redacted: true }))
   await show(240)
+  expect(request).not.toHaveBeenCalled()
+  wrapper.unmount()
+})
+
+it.each(['before', 'after'])('keeps a seen marker when the receipt changes %s live completion', async (order) => {
+  const { wrapper, request, show, receipts, finish, finishOld } = setup('first', true)
+  const changed = () => receipts.hydrate('thread', {
+    revision: 'new', firstUnread: { type: 'turn', turnId: 'first' }
+  })
+  await show(420, false, 120)
+  finishOld()
+  await show(240, false, 120)
+  expect(request).not.toHaveBeenCalled()
+  if (order === 'before') {
+    changed()
+    await show(240)
+    expect(request).not.toHaveBeenCalled()
+  }
+  finish()
+  await show(420)
+  if (order === 'after') changed()
+  finishOld()
+  await show(240, true)
+  expect(request).not.toHaveBeenCalled()
+  await show(240)
+  expect(request).toHaveBeenCalledTimes(1)
+  expect(request).toHaveBeenCalledWith('thread/readState/update', {
+    threadId: 'thread', operation: { type: 'read' }, expectedRevision: 'new'
+  })
+  wrapper.unmount()
+})
+
+it('requires the earlier marker and the finished answer in the live transcript', async () => {
+  const { wrapper, request, show, finish, history, messages } = setup('first', true)
+  finish()
+  await show(240)
+  await show(240, true, 120)
+  await show(240)
+  expect(request).not.toHaveBeenCalled()
+  history.sourcePage.value = messages.value.slice()
+  await show(240, false, 120)
+  expect(request).not.toHaveBeenCalled()
+  history.leaveSource()
+  await show(240)
+  expect(request).toHaveBeenCalledTimes(1)
+  wrapper.unmount()
+})
+
+it('rejects an earlier completion and rechecks the latest turn before writing', async () => {
+  const { wrapper, request, show, finish, finishOld, messages } = setup('first', true)
+  finishOld()
+  await show(420, false, 120)
+  finish()
+  await nextTick()
+  messages.value = [...messages.value, { id: 'next', turnId: 'next', role: 'user', parts: [] }]
+  await show(240)
+  finish()
+  await show(240)
+  expect(request).not.toHaveBeenCalled()
+  wrapper.unmount()
+})
+
+it('discards the observed position when a manual unread mark arrives during a turn', async () => {
+  const { wrapper, request, show, finish, receipts } = setup('first', true)
+  await show(420, false, 120)
+  receipts.hydrate('thread', { revision: 'manual', firstUnread: { type: 'threadStart' } })
+  finish()
+  await show(240, false, 120)
   expect(request).not.toHaveBeenCalled()
   wrapper.unmount()
 })
