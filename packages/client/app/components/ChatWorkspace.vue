@@ -347,7 +347,20 @@ const {
   discardSnapshot,
   uploadAttachments
 } = useChatAttachments(workspaceScope)
-const input = ref('')
+const draftText = ref('')
+const insertedMentionSelections = ref<MentionAutocompleteSelection[]>([])
+const insertedSkillMentions = ref<SkillAutocompleteSelection[]>([])
+// Reconcile each edit against the text it replaces. Restoring a whole draft
+// supplies its own selections and writes draftText directly.
+const input = computed({
+  get: () => draftText.value,
+  set: (nextText: string) => {
+    const previous = draftText.value
+    insertedSkillMentions.value = reconcileSkillAutocompleteSelections(previous, nextText, insertedSkillMentions.value)
+    insertedMentionSelections.value = reconcileMentionAutocompleteSelections(previous, nextText, insertedMentionSelections.value)
+    draftText.value = nextText
+  }
+})
 const chatPromptRef = ref<{
   textareaRef?: unknown
 } | null>(null)
@@ -740,14 +753,12 @@ const pluginMentionLoading = ref(false)
 const pluginMentionError = ref<string | null>(null)
 const pluginMentionCatalog = ref<PluginMentionAutocompleteEntry[]>([])
 const pluginMentionCatalogCwd = ref<string | null>(null)
-const insertedMentionSelections = ref<MentionAutocompleteSelection[]>([])
 const skillAutocompleteLoading = ref(false)
 const skillAutocompleteError = ref<string | null>(null)
 const skillAutocompleteCatalog = ref<SkillAutocompleteEntry[]>([])
 const skillAutocompleteCatalogCwd = ref<string | null>(null)
 const skillAutocompleteCatalogVersion = ref(-1)
 const skillAutocompleteInvalidationVersion = ref(0)
-const insertedSkillMentions = ref<SkillAutocompleteSelection[]>([])
 const fileAutocompleteLoading = ref(false)
 const fileAutocompleteError = ref<string | null>(null)
 const fileAutocompleteResults = ref<NormalizedFuzzyFileSearchMatch[]>([])
@@ -1346,8 +1357,6 @@ let scrollToBottomFrame: number | null = null
 let lastScrollMetrics: ChatScrollMetrics | null = null
 let lastWorkspaceDeactivatedAt: number | null = null
 let lastThreadReactivationSyncAt = 0
-let skipNextSkillMentionSync = false
-let skipNextMentionSelectionSync = false
 let skillAutocompleteRequestSequence = 0
 let pluginMentionRequestSequence = 0
 let fileAutocompleteRequestSequence = 0
@@ -1838,11 +1847,7 @@ const applyDraftTextState = (
   nextMentions: SkillAutocompleteSelection[] = [],
   nextMentionSelections: MentionAutocompleteSelection[] = []
 ) => {
-  if (nextText !== input.value) {
-    skipNextSkillMentionSync = true
-    skipNextMentionSelectionSync = true
-  }
-  input.value = nextText
+  draftText.value = nextText
   insertedSkillMentions.value = cloneSkillMentions(nextMentions)
   insertedMentionSelections.value = cloneMentionSelections(nextMentionSelections)
 }
@@ -5300,27 +5305,7 @@ watch([selectedModel, availableModels], () => {
   }
 }, { flush: 'sync' })
 
-watch(input, async (nextValue, previousValue) => {
-  if (skipNextSkillMentionSync) {
-    skipNextSkillMentionSync = false
-  } else {
-    insertedSkillMentions.value = reconcileSkillAutocompleteSelections(
-      previousValue,
-      nextValue,
-      insertedSkillMentions.value
-    )
-  }
-
-  if (skipNextMentionSelectionSync) {
-    skipNextMentionSelectionSync = false
-  } else {
-    insertedMentionSelections.value = reconcileMentionAutocompleteSelections(
-      previousValue,
-      nextValue,
-      insertedMentionSelections.value
-    )
-  }
-
+watch(input, async () => {
   await nextTick()
   syncPromptSelectionFromDom()
 }, { flush: 'post' })
