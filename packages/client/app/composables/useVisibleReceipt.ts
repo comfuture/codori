@@ -1,8 +1,8 @@
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch, type Ref } from 'vue'
-import { findSourceRow, type ChatMessage } from '~~/shared/codex-chat'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch, type Ref } from 'vue'
+import { EVENT_PART, findSourceRow, type ChatMessage } from '~~/shared/codex-chat'
 import type { CodexRpcClient } from '~~/shared/codex-rpc'
 import type { HistorySnapshot } from '~~/shared/thread-history'
-import type { ThreadReadState, Turn } from '~~/shared/generated/codex-app-server/v2'
+import type { Turn } from '~~/shared/generated/codex-app-server/v2'
 import type { ThreadReceipts } from './threadReceipts'
 import type { useTranscriptHistory } from './useTranscriptHistory'
 
@@ -39,82 +39,118 @@ export const useVisibleReceipt = (options: {
   const atStart = ref(false)
   const jumping = ref(false)
   const notice = ref('')
-  const candidate = shallowRef<{ id: string, turnId: string, revision: string } | null>(null)
+  type Result = { id: string, turnId: string }
+  let candidate: (Result & { revision: string }) | null = null
+  let liveResult: Result | null = null
+  let blockedRevision: string | undefined
+  let hiddenTailId: string | undefined
   let frame = 0
   let opened = false
   let firstSeen = false
   let generation = 0
 
+  const latestAnswer = (turnId: string) => {
+    const rows = options.messages.value
+    const last = rows.findLast(row => row.turnId || row.pending || row.role === 'user'
+      || row.parts.some(part => part.type === EVENT_PART && part.data.kind === 'turn.started'))
+    if (last?.turnId !== turnId || turnId === hiddenTailId) return
+    const result = rows.findLast(row => row.turnId === turnId && row.role === 'assistant'
+      && row.parts.some(part => part.type === 'text' && part.text.trim()))
+    if (result && !result.pending && !result.redacted) return result
+  }
+
   const check = () => {
-    if (!candidate.value || frame) return
+    if (frame || !unread.value || (!candidate && firstSeen)) return
     frame = requestAnimationFrame(() => {
       frame = 0
-      const current = candidate.value
+      const current = candidate
       const previous = receipt.value
       const id = threadId.value
-      if (!current || !id || !previous?.firstUnread || previous.revision !== current.revision
+      if (!id || !previous?.firstUnread
         || options.finding.value || receipts.pending.has(id) || !viewport.value) return
-      if (marker.value && isResultVisible(viewport.value, marker.value)) firstSeen = true
+      // The first unread row may scroll out of view before the live answer finishes.
+      if (!firstSeen && marker.value && isResultVisible(viewport.value, marker.value)) firstSeen = true
+      if (!current || previous.revision !== current.revision) return
       const sameTurn = previous.firstUnread.type === 'turn' && previous.firstUnread.turnId === current.turnId
       if ((!firstSeen && !sameTurn) || history.sourcePage.value || !isResultVisible(viewport.value, current.id)) return
-      const row = options.messages.value.findLast(message => message.id === current.id && message.turnId === current.turnId)
-      if (!row || row.redacted || row.pending) return
-      candidate.value = null
+      if (latestAnswer(current.turnId)?.id !== current.id) return
+      candidate = null
+      liveResult = null
+      blockedRevision = current.revision
       void receipts.update(options.getClient(), id, previous).then((error) => {
         if (error && threadId.value === id) notice.value = error
       })
     })
   }
 
-  const delivered = (state: ThreadReadState, turn: Turn | undefined) => {
-    if (!turn || turn.status !== 'completed' || state.revision !== receipt.value?.revision) return
+  const completedResult = (turn: Turn | undefined): Result | null => {
+    if (turn?.status !== 'completed') return null
+    const result = latestAnswer(turn.id)
     const item = turn.items?.findLast(item => item.type === 'agentMessage')
-    const result = options.messages.value.findLast(row => row.turnId === turn.id
-      && row.role === 'assistant' && row.parts.some(part => part.type === 'text' && part.text.trim()))
-    if (!result || result.pending || result.redacted || (item && item.id !== result.id)) return
-    candidate.value = { id: result.id, turnId: turn.id, revision: state.revision }
-    void nextTick(check)
+    if (!result || (item && item.id !== result.id)) return null
+    return { id: result.id, turnId: turn.id }
   }
 
   const snapshot = (response: HistorySnapshot, started: number) => {
     const state = response.readState
     const firstOpen = !opened
     opened = true
+    const last = response.thread.turns.at(-1)
+    // A new turn can be empty. Its predecessor is then still the last rendered row.
+    const tail = options.messages.value.findLast(row => row.turnId)?.turnId
+    hiddenTailId = last && !last.items.length && tail !== last.id ? tail : undefined
     receipts.hydrate(response.thread.id, state, started)
-    if (firstOpen && state?.firstUnread && !receipts.pending.has(response.thread.id)) {
-      delivered(state, response.thread.turns.at(-1))
+    if (firstOpen && state?.firstUnread && state.revision === receipt.value?.revision
+      && !receipts.pending.has(response.thread.id)) {
+      const result = completedResult(last)
+      if (result) candidate = { ...result, revision: state.revision }
+      void nextTick(check)
     }
   }
 
   const completed = (turn: Turn) => {
-    const state = receipt.value
-    if (state?.firstUnread?.type === 'turn' && state.firstUnread.turnId === turn.id) {
-      void nextTick(() => delivered(state, turn))
-    }
+    const version = generation
+    void nextTick(() => {
+      const id = threadId.value
+      if (generation !== version || !id || receipts.pending.has(id)) return
+      const result = completedResult(turn)
+      if (!result) return
+      // The server may send the receipt on either side of turn/completed.
+      const state = receipt.value
+      if (state && (state.revision === blockedRevision || state.firstUnread?.type === 'threadStart')) return
+      liveResult = result
+      if (state?.firstUnread?.type === 'turn') {
+        candidate = { ...result, revision: state.revision }
+        check()
+      }
+    })
   }
 
-  watch(receipt, (state) => {
-    candidate.value = null
-    firstSeen = false
+  watch(receipt, (state, previous) => {
+    const sameMarker = state?.firstUnread?.type === 'turn' && previous?.firstUnread?.type === 'turn'
+      && state.firstUnread.turnId === previous.firstUnread.turnId
+    const result = liveResult
+    liveResult = null
+    candidate = null
+    if (!sameMarker) firstSeen = false
     notice.value = ''
     atStart.value = false
-    // An explicit unread mark is threadStart. Only a fresh opening can
-    // acknowledge that position, never the immediate re-render on either tab.
-    if (!state || state.firstUnread?.type !== 'turn' || !threadId.value
-      || receipts.pending.has(threadId.value)) return
-    const turnId = state.firstUnread.turnId
-    const last = options.messages.value.findLast(row => row.turnId)
-    if (last?.turnId === turnId && !last.pending && last.role === 'assistant' && !last.redacted
-      && last.parts.some(part => part.type === 'text' && part.text.trim())) {
-      candidate.value = { id: last.id, turnId, revision: state.revision }
-      void nextTick(check)
+    // Never replay a failed write against the revision fetched during conflict recovery.
+    blockedRevision = threadId.value && receipts.pending.has(threadId.value) ? state?.revision : undefined
+    if (!state || state.firstUnread?.type !== 'turn' || state.revision === blockedRevision) return
+    if (result && (sameMarker || state.firstUnread.turnId === result.turnId)) {
+      candidate = { ...result, revision: state.revision }
     }
+    void nextTick(check)
   }, { flush: 'sync' })
 
   watch(threadId, () => {
     generation++
     opened = false
-    candidate.value = null
+    candidate = null
+    liveResult = null
+    blockedRevision = undefined
+    hiddenTailId = undefined
     firstSeen = false
     notice.value = ''
     jumping.value = false
@@ -148,7 +184,7 @@ export const useVisibleReceipt = (options: {
   onMounted(() => document.addEventListener('visibilitychange', check))
   onBeforeUnmount(() => {
     generation++
-    candidate.value = null
+    candidate = null
     cancelAnimationFrame(frame)
     document.removeEventListener('visibilitychange', check)
   })
