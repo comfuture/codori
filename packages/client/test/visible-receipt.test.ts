@@ -147,6 +147,33 @@ it('never retries a conflict even when the refreshed marker is in the viewport',
   wrapper.unmount()
 })
 
+it.each(['success', 'conflict'])('ignores a delayed completion and duplicate receipt after snapshot %s', async (outcome) => {
+  const { wrapper, request, show, receipts, finish } = setup()
+  const firstUnread = { type: 'turn' as const, turnId: 'latest' }
+  if (outcome === 'conflict') {
+    request.mockRejectedValueOnce(Object.assign(new Error('Changed'), {
+      code: -32600, data: { reason: 'readStateConflict' }
+    })).mockResolvedValueOnce({
+      thread: { id: 'thread' }, readState: { revision: 'refreshed', firstUnread }
+    })
+  }
+  await show(220)
+  expect(receipts.states.get('thread')?.revision).toBe(outcome === 'success' ? 'read' : 'refreshed')
+  finish()
+  await nextTick()
+  receipts.hydrate('thread', { revision: 'late', firstUnread })
+  await show(220)
+  finish()
+  await show(220)
+  const writes = () => request.mock.calls.filter(([method]) => method === 'thread/readState/update')
+  expect(writes()).toHaveLength(1)
+  expect(receipts.states.get('thread')?.revision).toBe('late')
+
+  await receipts.update({ request }, 'thread', receipts.states.get('thread')!)
+  expect(writes().map(([, params]) => params.expectedRevision)).toEqual(['unread', 'late'])
+  wrapper.unmount()
+})
+
 it('checks delivery again if a pending acknowledgement was redacted', async () => {
   const { wrapper, request, show, messages } = setup()
   await show(450)

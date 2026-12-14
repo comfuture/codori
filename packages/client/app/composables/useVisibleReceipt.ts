@@ -40,6 +40,9 @@ export const useVisibleReceipt = (options: {
   const jumping = ref(false)
   const notice = ref('')
   type Result = { id: string, turnId: string }
+  // A late completion can repeat a snapshot answer under a new receipt revision.
+  const attempted = new Set<string>()
+  const resultKey = (turnId: string, itemId: string) => JSON.stringify([turnId, itemId])
   let candidate: (Result & { revision: string }) | null = null
   let liveResult: Result | null = null
   let blockedRevision: string | undefined
@@ -56,7 +59,8 @@ export const useVisibleReceipt = (options: {
     if (last?.turnId !== turnId || turnId === hiddenTailId) return
     const result = rows.findLast(row => row.turnId === turnId && row.role === 'assistant'
       && row.parts.some(part => part.type === 'text' && part.text.trim()))
-    if (result && !result.pending && !result.redacted) return result
+    if (!result || result.pending || result.redacted || attempted.has(resultKey(turnId, result.id))) return
+    return result
   }
 
   const check = () => {
@@ -76,6 +80,7 @@ export const useVisibleReceipt = (options: {
       if (latestAnswer(current.turnId)?.id !== current.id) return
       candidate = null
       liveResult = null
+      attempted.add(resultKey(current.turnId, current.id))
       blockedRevision = current.revision
       void receipts.update(options.getClient(), id, previous).then((error) => {
         if (error && threadId.value === id) notice.value = error
@@ -148,6 +153,7 @@ export const useVisibleReceipt = (options: {
   watch(threadId, () => {
     generation++
     opened = false
+    attempted.clear()
     candidate = null
     liveResult = null
     blockedRevision = undefined
