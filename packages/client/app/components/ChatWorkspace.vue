@@ -2938,8 +2938,10 @@ const closeFind = () => {
   scrollViewport.value?.focus({ preventScroll: true })
 }
 const jumpToChatBottom = () => {
-  if (findOpen.value || selectedSourceId.value) closeFind()
-  else scrollToBottom('smooth')
+  // Closing a selected source already schedules a scroll after restoring live rows.
+  const hadSelection = Boolean(selectedSourceId.value)
+  if (findOpen.value || hadSelection) closeFind()
+  if (!hadSelection) scrollToBottom('smooth')
 }
 
 const ensureChatSession = async () => {
