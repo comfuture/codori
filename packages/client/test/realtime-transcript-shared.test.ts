@@ -207,6 +207,27 @@ describe('saved voice history', () => {
     expect(reader.snapshot().captions.map(c => c.position)).toEqual([1, 5, 7])
   })
 
+  it.each(['load', 'reconnect'] as const)('drops a rejected continuation before %s', async (retry) => {
+    const { reader, request } = setup(
+      page([caption(5)], { nextCursor: 'token' }),
+      page([caption(7)])
+    )
+    request
+      .mockResolvedValueOnce(page([caption(1)], { snapshotEnd: 4 }))
+      .mockResolvedValueOnce(page([caption(5)], { nextCursor: 'token', snapshotEnd: 8 }))
+      .mockRejectedValueOnce(new Error('Stale snapshot cursor'))
+    await reader.load()
+    await reader.load()
+    expect(reader.snapshot()).toMatchObject({ status: 'error', hasMore: false })
+    expect(reader.snapshot().captions.map(c => c.position)).toEqual([1, 5])
+
+    await reader[retry]()
+    expect(request.mock.calls[3]?.[1]).toEqual({ threadId: 'thread', order: 'position', limit: 100, afterPosition: 3 })
+    expect(request.mock.calls[4]?.[1]).toMatchObject({ cursor: 'token', snapshotEnd: 12 })
+    expect(reader.snapshot().status).toBe('ready')
+    expect(reader.snapshot().captions.map(c => c.position)).toEqual([1, 5, 7])
+  })
+
   it('does not treat unsupported stores or missing RPCs as live errors', async () => {
     const { reader, request } = setup(page([], { coverage: 'unsupported' }))
     await reader.load()
