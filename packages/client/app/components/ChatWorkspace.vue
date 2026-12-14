@@ -5631,12 +5631,15 @@ watch(
             ui: {
               root: 'scroll-mt-4 max-w-none',
               container: 'gap-3 pb-8',
+              actions: 'max-md:opacity-100! pointer-coarse:opacity-100! has-[[aria-expanded=true]]:opacity-100!',
               content: 'w-full max-w-5xl px-4 py-3 rounded-2xl min-h-12'
             }
           }"
           :assistant="{
             ui: {
               root: 'max-w-none',
+              container: 'pb-3',
+              actions: 'hidden',
               content: 'w-full max-w-5xl'
             }
           }"
@@ -5655,18 +5658,21 @@ watch(
               allow-async-reply
               @answer="openAsyncQuestion"
             />
+          </template>
+          <template #actions="{ message }">
             <UDropdownMenu
               v-if="newThreadsSupported && (message as ChatMessage).branchable && routeThreadId === activeThreadId"
               :items="branchActions(message as ChatMessage)"
               :content="{ align: 'end' }"
             >
               <UButton
-                class="mt-1 min-h-9"
-                size="xs"
+                class="size-8 justify-center text-muted focus-visible:text-highlighted"
+                size="sm"
+                square
                 variant="ghost"
                 color="neutral"
                 icon="i-lucide-git-fork"
-                label="Branch"
+                title="Branch this turn in a new thread"
                 aria-label="Branch this turn in a new thread"
                 :disabled="creatingThread || sendMessageLocked"
               />
